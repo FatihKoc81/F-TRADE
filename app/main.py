@@ -48,6 +48,12 @@ async def paper_status():
 @app.post("/paper/auto/start")
 async def start_paper_auto():
     engine.store.set_enabled(True)
+    # Run one market cycle immediately; do not wait for the background loop's next tick.
+    try:
+        await engine.cycle()
+    except Exception as exc:
+        engine.store.set_error(exc)
+        raise HTTPException(status_code=502, detail=f"İlk simülasyon döngüsü başarısız: {str(exc)[:240]}") from exc
     return {"status": "started", "mode": "paper-only",
             "live_trading_enabled": False, "paper": engine.status()}
 
