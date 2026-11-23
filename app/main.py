@@ -106,7 +106,27 @@ async def agents_status():
         {"id":"executor","name":"PAPER EXECUTOR","state":"PAPER ONLY","detail":"Sanal emirler; gerçek Binance emirleri kapalı"},
         {"id":"equity","name":"EQUITY / LOGGER","state":"ACTIVE","detail":f"Sanal nakit {status['cash_usdt']:.2f} USDT; son döngü {state['last_cycle']}"}
     ]
-    return {"mode":"paper-only","live_trading_enabled":False,"agents":agents,"signals":market,"candidates":candidates}
+    # Per-pair diagnostics make WAIT decisions transparent in the Android app.
+    diagnostics = {
+        symbol: {
+            "signal": analysis.get("signal", "WAIT"),
+            "score": analysis.get("score", 0),
+            "out_of": 7,
+            "reason": analysis.get("reason", "no_signal"),
+            "rsi": analysis.get("rsi"),
+            "volume_ratio": analysis.get("volume_ratio"),
+        }
+        for symbol, analysis in market.items()
+    }
+    return {
+        "mode": "paper-only",
+        "live_trading_enabled": False,
+        "agents": agents,
+        "signals": market,
+        "candidates": candidates,
+        "diagnostics": diagnostics,
+        "signal_policy": "BUY requires score >= 6/7 and bullish EMA50/200 regime; no forced trades"
+    }
 
 @app.get("/")
 async def root():
