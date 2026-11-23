@@ -8,7 +8,7 @@
         android:label="F-TRADE"
         android:icon="@drawable/ic_ftrade_mark"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="true">
         <service
             android:name=".FTradeKeepAliveService"
             android:exported="false"
