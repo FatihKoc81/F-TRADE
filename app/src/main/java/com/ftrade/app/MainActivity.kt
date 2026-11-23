@@ -29,10 +29,10 @@ import java.text.NumberFormat
 import java.util.Locale
 
 private const val API = "https://f-trade-api.onrender.com"
-private val Bg = Color(0xFF0B0D11)
-private val Panel = Color(0xFF171C23)
-private val Green = Color(0xFFD6B36A)
-private val Muted = Color(0xFF9AA5B1)
+private val Bg = Color(0xFF090C12)
+private val Panel = Color(0xFF151B24)
+private val Green = Color(0xFF86A9D8)
+private val Muted = Color(0xFF9AA7B8)
 private val White = Color(0xFFF1F3F6)
 
 class MainActivity : ComponentActivity() {
@@ -142,16 +142,16 @@ fun FTradeScreen() {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("F-TRADE", color = Green, fontSize = 28.sp, fontWeight = FontWeight.Black)
-                            Text("KRİPTO • ÇOKLU FAKTÖRLÜ PAPER TRADING", color = Muted, fontSize = 10.sp, letterSpacing = 1.2.sp)
+                            Text("F-TRADE", color = White, fontSize = 27.sp, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
+                            Text("DIGITAL ASSET  /  PAPER TERMINAL", color = Muted, fontSize = 9.sp, letterSpacing = 1.5.sp)
                         }
-                        Surface(color = Color(0xFF29251C), shape = RoundedCornerShape(50)) {
-                            Text("● PAPER MODE", Modifier.padding(12.dp), color = Green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Surface(color = Color(0xFF202A38), shape = RoundedCornerShape(50)) {
+                            Text("PAPER  /  SIM", Modifier.padding(horizontal = 14.dp, vertical = 10.dp), color = Green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
                 item {
-                    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(22.dp)) {
+                    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
                         Column(Modifier.fillMaxWidth().padding(18.dp)) {
                             Text("SANAL CÜZDAN • USDT", color = Muted, fontSize = 11.sp)
                             Text(cash, color = White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
@@ -164,7 +164,7 @@ fun FTradeScreen() {
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
                         Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                            Text("OTOMATİK SİMÜLASYON", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text("STRATEJİ KONTROLÜ", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Text(if (autoEnabled) "Otomatik sanal strateji aktif" else "Otomatik strateji kapalı", color = if (autoEnabled) Green else Muted, fontSize = 12.sp)
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -201,12 +201,12 @@ fun FTradeScreen() {
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("İŞLEM MASASI", color = White, fontWeight = FontWeight.Black, fontSize = 18.sp)
-                            Text("BINANCE SPOT  /  8 ANALİZ MODÜLÜ", color = Muted, fontSize = 10.sp)
+                            Text("ANALİZ MASASI", color = White, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                            Text("BINANCE SPOT     •     8 MODÜL", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
                             agentCards.chunked(2).forEach { pair ->
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     pair.forEach { agent ->
-                                        Card(Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = Color(0xFF10151B)), shape = RoundedCornerShape(12.dp)) {
+                                        Card(Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = Color(0xFF0E141D)), shape = RoundedCornerShape(12.dp)) {
                                             Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                                 Text(agent.first, color = Green, fontWeight = FontWeight.Bold, fontSize = 10.sp)
                                                 Text(agent.second, color = Muted, fontSize = 9.sp, lineHeight = 13.sp)
@@ -217,7 +217,7 @@ fun FTradeScreen() {
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Surface(color = Color(0xFF0A1914), shape = RoundedCornerShape(10.dp)) {
+                                Surface(color = Color(0xFF111925), shape = RoundedCornerShape(10.dp)) {
                                     Column(Modifier.weight(1f).padding(10.dp)) {
                                         Text("SON TARAMA", color = Muted, fontSize = 9.sp)
                                         Text(lastCycle, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
