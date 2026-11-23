@@ -3,35 +3,33 @@ package com.ftrade.app
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.net.HttpURLConnection
 import java.net.URL
 import java.text.NumberFormat
 import java.util.Locale
 
+private const val API = "https://f-trade-api.onrender.com"
 private val Bg = Color(0xFF07110E)
 private val Panel = Color(0xFF10221B)
 private val Green = Color(0xFF32D583)
 private val Muted = Color(0xFF9BB5A8)
 private val White = Color(0xFFF3FFF8)
-private val pairs = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,162 +38,162 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private suspend fun api(path: String, method: String = "GET"): JSONObject = withContext(Dispatchers.IO) {
+    val connection = (URL(API + path).openConnection() as HttpURLConnection).apply {
+        requestMethod = method
+        connectTimeout = 15000
+        readTimeout = 15000
+        setRequestProperty("Accept", "application/json")
+    }
+    try {
+        val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
+        val body = stream.bufferedReader().use { it.readText() }
+        if (connection.responseCode !in 200..299) error("Sunucu HTTP ${connection.responseCode}: $body")
+        JSONObject(body)
+    } finally {
+        connection.disconnect()
+    }
+}
+
 @Composable
 fun FTradeScreen() {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val prefs = remember { context.getSharedPreferences("ftrade_paper", 0) }
-    var cash by remember { mutableDoubleStateOf(prefs.getFloat("cash", 1000f).toDouble()) }
-    var holdings by remember {
-        mutableStateOf(pairs.associateWith { prefs.getFloat(it, 0f).toDouble() })
-    }
-    var prices by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
-    var status by remember { mutableStateOf("Piyasa verileri bekleniyor…") }
-    var orderAmount by remember { mutableStateOf("100") }
+    var status by remember { mutableStateOf("Sunucuya bağlanılıyor…") }
+    var serverOnline by remember { mutableStateOf(false) }
+    var autoEnabled by remember { mutableStateOf(false) }
+    var cash by remember { mutableStateOf("1.000,00") }
+    var positions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var trades by remember { mutableStateOf<List<String>>(emptyList()) }
+    var prices by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val symbols = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
+    val fmt = remember { NumberFormat.getNumberInstance(Locale.US).apply { minimumFractionDigits = 2; maximumFractionDigits = 2 } }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            try {
-                val fresh = withContext(Dispatchers.IO) {
-                    pairs.associateWith { symbol ->
-                        val body = URL("https://api.binance.com/api/v3/ticker/price?symbol=$symbol")
-                            .openConnection().apply { connectTimeout = 8000; readTimeout = 8000 }
-                            .getInputStream().bufferedReader().use { it.readText() }
-                        JSONObject(body).getString("price").toDouble()
-                    }
-                }
-                prices = fresh
-                status = "Binance verisi güncel"
-            } catch (_: Exception) {
-                status = "Piyasa verisi alınamadı. Bağlantınızı kontrol edin."
+    suspend fun refresh() {
+        try {
+            val health = api("/health")
+            serverOnline = health.optString("status") == "ok"
+            val paper = api("/paper/status")
+            autoEnabled = paper.optBoolean("auto_enabled")
+            cash = fmt.format(paper.optDouble("cash_usdt", 1000.0))
+            val pos = paper.optJSONArray("positions")
+            positions = (0 until (pos?.length() ?: 0)).map { i ->
+                val p = pos!!.getJSONObject(i)
+                "${p.optString("symbol").removeSuffix("USDT")} • ${fmt.format(p.optDouble("quantity"))}"
             }
-            delay(20_000)
+            val hist = paper.optJSONArray("recent_trades")
+            trades = (0 until (hist?.length() ?: 0)).map { i ->
+                val t = hist!!.getJSONObject(i)
+                "${t.optString("side")} ${t.optString("symbol").removeSuffix("USDT")} • ${fmt.format(t.optDouble("pnl_usdt"))} USDT"
+            }.reversed()
+            error = paper.optString("last_error")
+            val fresh = mutableMapOf<String, String>()
+            for (symbol in symbols) {
+                val tick = api("/market/ticker/$symbol")
+                fresh[symbol] = "$" + fmt.format(tick.optString("price").toDoubleOrNull() ?: tick.optDouble("price"))
+            }
+            prices = fresh
+            status = if (serverOnline) "Render sunucusu bağlı • Binance verisi güncel" else "Sunucu yanıtı geçersiz"
+        } catch (e: Exception) {
+            serverOnline = false
+            status = "Bağlantı kurulamadı: ${e.message ?: "bilinmeyen hata"}"
         }
     }
 
-    val portfolioValue = cash + holdings.entries.sumOf { (symbol, qty) -> qty * (prices[symbol] ?: 0.0) }
-    val fmt = remember { NumberFormat.getNumberInstance(Locale.US).apply { minimumFractionDigits = 2; maximumFractionDigits = 2 } }
+    LaunchedEffect(Unit) {
+        while (true) {
+            refresh()
+            delay(20000)
+        }
+    }
 
-    MaterialTheme(colorScheme = darkColorScheme(
-        primary = Green, background = Bg, surface = Panel,
-        onPrimary = Bg, onBackground = White, onSurface = White
-    )) {
+    MaterialTheme(colorScheme = darkColorScheme(primary = Green, background = Bg, surface = Panel, onPrimary = Bg, onBackground = White, onSurface = White)) {
         Surface(Modifier.fillMaxSize(), color = Bg) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(top = 22.dp, bottom = 28.dp)
+                contentPadding = PaddingValues(top = 22.dp, bottom = 30.dp)
             ) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("F-TRADE", color = Green, fontSize = 27.sp, fontWeight = FontWeight.Black)
-                            Text("KRİPTO • PAPER TRADING", color = Muted, fontSize = 11.sp, letterSpacing = 1.5.sp)
+                            Text("F-TRADE", color = Green, fontSize = 28.sp, fontWeight = FontWeight.Black)
+                            Text("KRİPTO • OTOMATİK PAPER TRADING", color = Muted, fontSize = 10.sp, letterSpacing = 1.2.sp)
                         }
                         Surface(color = Color(0xFF173B2B), shape = RoundedCornerShape(50)) {
-                            Text("●  SİMÜLASYON", Modifier.padding(horizontal = 12.dp, vertical = 8.dp), color = Green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("● SİMÜLASYON", Modifier.padding(12.dp), color = Green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(22.dp)) {
                         Column(Modifier.fillMaxWidth().padding(18.dp)) {
-                            Text("TOPLAM SANAL PORTFÖY", color = Muted, fontSize = 11.sp, letterSpacing = 1.sp)
-                            Spacer(Modifier.height(6.dp))
-                            Text("$" + fmt.format(portfolioValue), color = White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(12.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Column {
-                                    Text("Kullanılabilir USDT", color = Muted, fontSize = 11.sp)
-                                    Text(fmt.format(cash), color = Green, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text("Başlangıç", color = Muted, fontSize = 11.sp)
-                                    Text("1.000,00 USDT", color = White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
+                            Text("SANAL CÜZDAN • USDT", color = Muted, fontSize = 11.sp)
+                            Text(cash, color = White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                            Text("Başlangıç: 1.000,00 USDT", color = Muted, fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Text("Strateji: DENGELİ • EMA 9/21 + RSI 14", color = Green, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                         }
                     }
                 }
                 item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("STRATEJİ", color = Muted, fontSize = 11.sp, letterSpacing = 1.sp)
-                        Text("DENGELİ", color = Green, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                            Text("OTOMATİK SİMÜLASYON", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(if (autoEnabled) "Otomatik strateji aktif" else "Otomatik strateji kapalı", color = if (autoEnabled) Green else Muted, fontSize = 12.sp)
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    enabled = serverOnline && !busy && !autoEnabled,
+                                    onClick = {
+                                        busy = true
+                                        error = ""
+                                        kotlinx.coroutines.MainScope().launch {
+                                            try { api("/paper/auto/start", "POST"); refresh() }
+                                            catch (e: Exception) { error = e.message ?: "Başlatılamadı" }
+                                            busy = false
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Bg)
+                                ) { Text("BAŞLAT") }
+                                OutlinedButton(
+                                    enabled = serverOnline && !busy && autoEnabled,
+                                    onClick = {
+                                        busy = true
+                                        kotlinx.coroutines.MainScope().launch {
+                                            try { api("/paper/auto/stop", "POST"); refresh() }
+                                            catch (e: Exception) { error = e.message ?: "Durdurulamadı" }
+                                            busy = false
+                                        }
+                                    }
+                                ) { Text("DURDUR", color = White) }
+                            }
+                            Text(status, color = Muted, fontSize = 11.sp)
+                            if (error.isNotBlank() && error != "null") Text("Uyarı: $error", color = Color(0xFFFFB86B), fontSize = 11.sp)
+                        }
                     }
-                    Text("İşlemler yalnızca sanal cüzdanda gerçekleşir. Gerçek emir gönderilmez.", color = Muted, fontSize = 11.sp)
                 }
                 item { Text("PİYASA", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
-                items(pairs) { symbol ->
-                    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(symbol.replace("USDT", ""), color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                                Text(prices[symbol]?.let { "$" + fmt.format(it) } ?: "—", color = Green, fontWeight = FontWeight.SemiBold)
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Sanal miktar: " + fmt.format(holdings[symbol] ?: 0.0), color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                                Button(
-                                    onClick = {
-                                        val amount = orderAmount.toDoubleOrNull() ?: 0.0
-                                        val price = prices[symbol] ?: 0.0
-                                        if (!busy && amount > 0 && price > 0 && amount <= cash) {
-                                            busy = true
-                                            val fee = amount * 0.001
-                                            val qty = (amount - fee) / (price * 1.0005)
-                                            cash -= amount
-                                            holdings = holdings.toMutableMap().also { it[symbol] = (it[symbol] ?: 0.0) + qty }
-                                            prefs.edit().putFloat("cash", cash.toFloat()).putFloat(symbol, holdings[symbol]!!.toFloat()).apply()
-                                            status = "$symbol sanal alım yapıldı"
-                                            busy = false
-                                        } else status = "Yetersiz bakiye veya geçersiz tutar"
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Bg)
-                                ) { Text("AL") }
-                                Spacer(Modifier.width(8.dp))
-                                OutlinedButton(
-                                    onClick = {
-                                        val amount = orderAmount.toDoubleOrNull() ?: 0.0
-                                        val price = prices[symbol] ?: 0.0
-                                        val qty = holdings[symbol] ?: 0.0
-                                        if (amount > 0 && price > 0 && qty > 0) {
-                                            val sellQty = minOf(qty, amount / (price * 0.9995))
-                                            val proceeds = sellQty * price * 0.999 * 0.9995
-                                            holdings = holdings.toMutableMap().also { it[symbol] = qty - sellQty }
-                                            cash += proceeds
-                                            prefs.edit().putFloat("cash", cash.toFloat()).putFloat(symbol, holdings[symbol]!!.toFloat()).apply()
-                                            status = "$symbol sanal satış yapıldı"
-                                        } else status = "Satılabilir miktar yok"
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
-                                ) { Text("SAT", color = White) }
-                            }
+                items(symbols) { symbol ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(15.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(symbol.removeSuffix("USDT"), color = White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Text(prices[symbol] ?: "—", color = Green, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
                 item {
-                    Text("İŞLEM TUTARI (USDT)", color = Muted, fontSize = 11.sp)
-                    OutlinedTextField(
-                        value = orderAmount, onValueChange = { orderAmount = it.filter { c -> c.isDigit() || c == '.' }.take(9) },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = White, unfocusedTextColor = White,
-                            focusedBorderColor = Green, unfocusedBorderColor = Muted,
-                            cursorColor = Green
-                        )
-                    )
-                    Text("Simülasyon komisyonu %0,1 • Kayma 5 bps", color = Muted, fontSize = 10.sp)
+                    Text("AÇIK POZİSYONLAR", color = White, fontWeight = FontWeight.Bold)
+                    if (positions.isEmpty()) Text("Henüz açık sanal pozisyon yok.", color = Muted, fontSize = 12.sp)
                 }
+                items(positions) { Text(it, color = Green, modifier = Modifier.padding(start = 8.dp)) }
                 item {
-                    Surface(color = Panel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text("SİSTEM DURUMU", color = Green, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                            Text(status, color = White, fontSize = 12.sp)
-                            Text("Canlı işlem: KAPALI", color = Muted, fontSize = 10.sp)
-                        }
-                    }
+                    Text("SON İŞLEMLER", color = White, fontWeight = FontWeight.Bold)
+                    if (trades.isEmpty()) Text("Henüz işlem gerçekleşmedi.", color = Muted, fontSize = 12.sp)
+                }
+                items(trades.take(15)) { Text(it, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp)) }
+                item {
+                    Text("Güvenlik: Gerçek Binance emirleri gönderilmez. Ücretsiz sunucu uykuya geçerse otomatik tarama durabilir.", color = Muted, fontSize = 10.sp)
                 }
             }
         }
