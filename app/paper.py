@@ -75,6 +75,11 @@ class Store:
         with self.connect() as db:
             return [dict(x) for x in db.execute("SELECT * FROM positions ORDER BY symbol")]
 
+    def position(self, symbol):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM positions WHERE symbol=?", (symbol,)).fetchone()
+            return dict(row) if row else None
+
     def trades(self, limit=50):
         with self.connect() as db:
             return [dict(x) for x in db.execute(
@@ -236,7 +241,6 @@ class PaperEngine:
                 price = marks.get(symbol)
                 if price is None:
                     continue
-                stop = max(pos["stop"], price - 0.0)
                 reason = None
                 if price <= pos["stop"]:
                     reason = "stop_loss"
@@ -275,7 +279,7 @@ class PaperEngine:
                     if self.store.buy(symbol, qty, execution, fee, stop_price,
                                       target_price, a["reason"]):
                         cash = self.store.state()["cash"]
-                        positions[symbol] = self.store.positions()[-1]
+                        positions[symbol] = self.store.position(symbol)
 
             state = self.store.state()
             self.store.snapshot(state["cash"], state["enabled"], peak, day_key,
