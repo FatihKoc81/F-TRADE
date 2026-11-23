@@ -2,7 +2,6 @@ import asyncio
 import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
-from app.market import get_ticker
 from app.paper import auto_loop, engine, SYMBOLS, analyze
 
 
@@ -30,7 +29,15 @@ async def health():
 
 @app.get("/market/ticker/{symbol}")
 async def ticker(symbol: str):
-    return await get_ticker(symbol.upper())
+    symbol = symbol.upper()
+    if symbol not in SYMBOLS:
+        raise HTTPException(status_code=400, detail="Unsupported symbol")
+    # Reuse the Binance kline feed already validated by the paper engine.
+    async with httpx.AsyncClient(timeout=20) as client:
+        rows = await engine.candles(client, symbol)
+    if not rows:
+        raise HTTPException(status_code=502, detail="Binance candle feed returned no data")
+    return {"symbol": symbol, "price": rows[-1][4], "source": "Binance Spot klines"}
 
 
 @app.get("/paper/config")
