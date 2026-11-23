@@ -1,6 +1,7 @@
 package com.ftrade.app
 
 import android.os.Bundle
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -11,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,6 +63,7 @@ private suspend fun api(path: String, method: String = "GET"): JSONObject = with
 
 @Composable
 fun FTradeScreen() {
+    val context = LocalContext.current
     var status by remember { mutableStateOf("Sunucuya bağlanılıyor…") }
     var serverOnline by remember { mutableStateOf(false) }
     var autoEnabled by remember { mutableStateOf(false) }
@@ -182,7 +185,7 @@ fun FTradeScreen() {
                                         busy = true
                                         error = ""
                                         kotlinx.coroutines.MainScope().launch {
-                                            try { api("/paper/auto/start", "POST"); refresh() }
+                                            try { api("/paper/auto/start", "POST"); context.startForegroundService(Intent(context, FTradeKeepAliveService::class.java)); refresh() }
                                             catch (e: Exception) { error = e.message ?: "Başlatılamadı" }
                                             busy = false
                                         }
@@ -194,7 +197,7 @@ fun FTradeScreen() {
                                     onClick = {
                                         busy = true
                                         kotlinx.coroutines.MainScope().launch {
-                                            try { api("/paper/auto/stop", "POST"); refresh() }
+                                            try { api("/paper/auto/stop", "POST"); context.stopService(Intent(context, FTradeKeepAliveService::class.java)); refresh() }
                                             catch (e: Exception) { error = e.message ?: "Durdurulamadı" }
                                             busy = false
                                         }
