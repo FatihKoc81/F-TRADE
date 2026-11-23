@@ -143,134 +143,184 @@ fun FTradeScreen() {
         }
     }
 
+    var selectedTab by remember { mutableIntStateOf(0) }
+
     MaterialTheme(colorScheme = darkColorScheme(primary = Green, background = Bg, surface = Panel, onPrimary = Bg, onBackground = White, onSurface = White)) {
-        Surface(Modifier.fillMaxSize(), color = Bg) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(top = 22.dp, bottom = 30.dp)
-            ) {
-                item {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("F-TRADE", color = White, fontSize = 27.sp, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
-                            Text("DIGITAL ASSET  /  PAPER TERMINAL", color = Muted, fontSize = 9.sp, letterSpacing = 1.5.sp)
-                        }
-                        Surface(color = Color(0xFF202A38), shape = RoundedCornerShape(50)) {
-                            Text("PAPER  /  SIM", Modifier.padding(horizontal = 14.dp, vertical = 10.dp), color = Green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        }
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = Bg,
+            bottomBar = {
+                NavigationBar(containerColor = Color(0xFF101620), tonalElevation = 0.dp) {
+                    listOf("ÖZET", "ANALİZ", "PİYASA", "PORTFÖY").forEachIndexed { index, label ->
+                        NavigationBarItem(
+                            selected = selectedTab == index,
+                            onClick = { selectedTab = index },
+                            icon = { Text(listOf("⌂", "⌁", "↗", "▤")[index], fontSize = 18.sp) },
+                            label = { Text(label, fontSize = 9.sp, fontWeight = FontWeight.Bold) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Green,
+                                selectedTextColor = Green,
+                                indicatorColor = Color(0xFF202A38),
+                                unselectedIconColor = Muted,
+                                unselectedTextColor = Muted
+                            )
+                        )
                     }
-                }
-                item {
-                    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(18.dp)) {
-                            Text("SANAL CÜZDAN • USDT", color = Muted, fontSize = 11.sp)
-                            Text(cash, color = White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
-                            Text("Başlangıç: 1.000,00 USDT", color = Muted, fontSize = 12.sp)
-                            Spacer(Modifier.height(8.dp))
-                            Text("DENGELİ STRATEJİ  ·  EMA / MACD / RSI / ATR / HACİM", color = Muted, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                        }
-                    }
-                }
-                item {
-                    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                            Text("STRATEJİ KONTROLÜ", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text(if (autoEnabled) "Otomatik sanal strateji aktif" else "Otomatik strateji kapalı", color = if (autoEnabled) Green else Muted, fontSize = 12.sp)
-                            Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(
-                                    enabled = serverOnline && !busy && !autoEnabled,
-                                    onClick = {
-                                        busy = true
-                                        error = ""
-                                        kotlinx.coroutines.MainScope().launch {
-                                            try { api("/paper/auto/start", "POST"); context.startForegroundService(Intent(context, FTradeKeepAliveService::class.java)); refresh() }
-                                            catch (e: Exception) { error = e.message ?: "Başlatılamadı" }
-                                            busy = false
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Bg)
-                                ) { Text("BAŞLAT") }
-                                OutlinedButton(
-                                    enabled = serverOnline && !busy && autoEnabled,
-                                    onClick = {
-                                        busy = true
-                                        kotlinx.coroutines.MainScope().launch {
-                                            try { api("/paper/auto/stop", "POST"); context.stopService(Intent(context, FTradeKeepAliveService::class.java)); refresh() }
-                                            catch (e: Exception) { error = e.message ?: "Durdurulamadı" }
-                                            busy = false
-                                        }
-                                    }
-                                ) { Text("DURDUR", color = White) }
-                            }
-                            Text(status, color = Muted, fontSize = 11.sp)
-                            if (error.isNotBlank() && error != "null") Text("Uyarı: $error", color = Color(0xFFFFB86B), fontSize = 11.sp)
-                        }
-                    }
-                }
-                item {
-                    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("ANALİZ MASASI", color = White, fontWeight = FontWeight.Black, fontSize = 18.sp)
-                            Text("BINANCE SPOT     •     8 MODÜL", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
-                            agentCards.chunked(2).forEach { pair ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    pair.forEach { agent ->
-                                        Card(Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = Color(0xFF0E141D)), shape = RoundedCornerShape(12.dp)) {
-                                            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                Text(agent.first, color = Green, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-                                                Text(agent.second, color = Muted, fontSize = 9.sp, lineHeight = 13.sp)
-                                            }
-                                        }
-                                    }
-                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Surface(color = Color(0xFF111925), shape = RoundedCornerShape(10.dp)) {
-                                    Column(Modifier.weight(1f).padding(10.dp)) {
-                                        Text("SON TARAMA", color = Muted, fontSize = 9.sp)
-                                        Text(lastCycle, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                                Surface(color = Color(0xFF0A1914), shape = RoundedCornerShape(10.dp)) {
-                                    Column(Modifier.weight(1f).padding(10.dp)) {
-                                        Text("KAYITLI İŞLEM", color = Muted, fontSize = 9.sp)
-                                        Text(tradeCount, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                            Text("SİNYAL ADAYLARI: $candidates", color = White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            Text("PARİTE TEŞHİSİ\n$signalDetails", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
-                            if (lastError.isNotBlank()) Text("SON HATA: $lastError", color = Color(0xFFFFB86B), fontSize = 10.sp)
-                            Text("Zincir üstü balina cüzdan verisi yerine Binance hacim radarı kullanılır.", color = Muted, fontSize = 9.sp)
-                        }
-                    }
-                }
-                item { Text("PİYASA VERİSİ", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
-                items(symbols) { symbol ->
-                    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(15.dp)) {
-                        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(symbol.removeSuffix("USDT"), color = White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            Text(prices[symbol] ?: "—", color = Green, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-                item {
-                    Text("AÇIK POZİSYONLAR", color = White, fontWeight = FontWeight.Bold)
-                    if (positions.isEmpty()) Text("Henüz açık sanal pozisyon yok.", color = Muted, fontSize = 12.sp)
-                }
-                items(positions) { Text(it, color = Green, modifier = Modifier.padding(start = 8.dp)) }
-                item {
-                    Text("SON İŞLEMLER", color = White, fontWeight = FontWeight.Bold)
-                    if (trades.isEmpty()) Text("Henüz işlem gerçekleşmedi.", color = Muted, fontSize = 12.sp)
-                }
-                items(trades.take(15)) { Text(it, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp)) }
-                item {
-                    Text("Güvenlik: Gerçek Binance emirleri gönderilmez. Ücretsiz sunucu uykuya geçerse otomatik tarama durabilir.", color = Muted, fontSize = 10.sp)
                 }
             }
+        ) { inner ->
+            Column(
+                Modifier.fillMaxSize().padding(inner).padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("F-TRADE", color = White, fontSize = 23.sp, fontWeight = FontWeight.Black, letterSpacing = 1.2.sp)
+                        Text("DIGITAL ASSET  /  PAPER TERMINAL", color = Muted, fontSize = 8.sp, letterSpacing = 1.sp)
+                    }
+                    Surface(color = Color(0xFF202A38), shape = RoundedCornerShape(50)) {
+                        Text(if (serverOnline) "● BAĞLI" else "● ÇEVRİMDIŞI", Modifier.padding(horizontal = 11.dp, vertical = 8.dp), color = if (serverOnline) Green else Color(0xFFFFB86B), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                when (selectedTab) {
+                    0 -> {
+                        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("SANAL CÜZDAN  ·  USDT", color = Muted, fontSize = 10.sp)
+                                Text(cash, color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Başlangıç 1.000 USDT", color = Muted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                                    Text("PAPER / SIM", color = Green, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("STRATEJİ KONTROLÜ", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text(if (autoEnabled) "Otomatik sanal strateji aktif" else "Otomatik strateji kapalı", color = if (autoEnabled) Green else Muted, fontSize = 10.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        modifier = Modifier.weight(1f).height(42.dp),
+                                        enabled = serverOnline && !busy && !autoEnabled,
+                                        onClick = {
+                                            busy = true; error = ""
+                                            kotlinx.coroutines.MainScope().launch {
+                                                try { api("/paper/auto/start", "POST"); context.startForegroundService(Intent(context, FTradeKeepAliveService::class.java)); refresh() }
+                                                catch (e: Exception) { error = e.message ?: "Başlatılamadı" }
+                                                busy = false
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Bg),
+                                        contentPadding = PaddingValues(4.dp)
+                                    ) { Text("BAŞLAT", fontSize = 11.sp) }
+                                    OutlinedButton(
+                                        modifier = Modifier.weight(1f).height(42.dp),
+                                        enabled = serverOnline && !busy && autoEnabled,
+                                        onClick = {
+                                            busy = true
+                                            kotlinx.coroutines.MainScope().launch {
+                                                try { api("/paper/auto/stop", "POST"); context.stopService(Intent(context, FTradeKeepAliveService::class.java)); refresh() }
+                                                catch (e: Exception) { error = e.message ?: "Durdurulamadı" }
+                                                busy = false
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(4.dp)
+                                    ) { Text("DURDUR", color = White, fontSize = 11.sp) }
+                                }
+                                Text(status, color = Muted, fontSize = 9.sp, maxLines = 2)
+                                if (error.isNotBlank() && error != "null") Text(error, color = Color(0xFFFFB86B), fontSize = 9.sp, maxLines = 2)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            MiniStat("SON TARAMA", lastCycle, Modifier.weight(1f))
+                            MiniStat("KAYITLI İŞLEM", tradeCount, Modifier.weight(1f))
+                            MiniStat("AÇIK POZİSYON", positions.size.toString(), Modifier.weight(1f))
+                        }
+                        Card(Modifier.weight(1f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
+                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Text("SİNYAL ADAYLARI", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(candidates, color = Green, fontSize = 11.sp, maxLines = 3)
+                                Divider(color = Color(0xFF293241))
+                                Text("STRATEJİ", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                Text("EMA 20/50/200  ·  MACD  ·  RSI 14  ·  ATR  ·  Hacim teyidi", color = White, fontSize = 10.sp, lineHeight = 15.sp)
+                                Spacer(Modifier.weight(1f))
+                                Text("Güvenlik: Yalnızca sanal işlem. Gerçek Binance emri gönderilmez.", color = Muted, fontSize = 9.sp, maxLines = 2)
+                            }
+                        }
+                    }
+                    1 -> {
+                        Text("ANALİZ MASASI  ·  8 MODÜL", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        val cards = agentCards.ifEmpty { listOf("SCANNER" to "Veri bekleniyor", "MARKET CHECK" to "Veri bekleniyor", "SIGNAL ANALYST" to "Veri bekleniyor", "MOMENTUM" to "Veri bekleniyor", "VOLUME RADAR" to "Veri bekleniyor", "RISK SIZER" to "Veri bekleniyor", "PAPER EXECUTOR" to "Sanal işlem", "EQUITY / LOGGER" to "Bakiye kaydı") }
+                        cards.take(8).chunked(2).forEach { pair ->
+                            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                pair.forEach { agent ->
+                                    Card(Modifier.weight(1f).fillMaxHeight(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(13.dp)) {
+                                        Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.Center) {
+                                            Text(agent.first, color = Green, fontWeight = FontWeight.Bold, fontSize = 10.sp, maxLines = 1)
+                                            Spacer(Modifier.height(5.dp))
+                                            Text(agent.second, color = Muted, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 4)
+                                        }
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(12.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                                Text("PARİTE TEŞHİSİ", color = White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(signalDetails, color = Muted, fontSize = 9.sp, maxLines = 3)
+                            }
+                        }
+                    }
+                    2 -> {
+                        Text("PİYASA VERİSİ  ·  BINANCE SPOT", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        symbols.forEach { symbol ->
+                            Card(Modifier.fillMaxWidth().weight(1f), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+                                Row(Modifier.fillMaxSize().padding(horizontal = 15.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(symbol.removeSuffix("USDT"), color = White, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                    Text(prices[symbol] ?: "—", color = Green, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        Text("Fiyatlar otomatik yenilenir.", color = Muted, fontSize = 9.sp)
+                    }
+                    else -> {
+                        Text("PORTFÖY  ·  SANAL HESAP", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(13.dp)) {
+                                Text("TOPLAM NAKİT", color = Muted, fontSize = 9.sp)
+                                Text("$cash USDT", color = White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                                Text("Açık pozisyon: ${positions.size}  ·  Son işlem: $tradeCount", color = Muted, fontSize = 10.sp)
+                            }
+                        }
+                        Text("AÇIK POZİSYONLAR", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Card(Modifier.weight(1f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                if (positions.isEmpty()) Text("Henüz açık sanal pozisyon yok.", color = Muted, fontSize = 10.sp)
+                                else positions.take(5).forEach { Text(it, color = Green, fontSize = 11.sp) }
+                            }
+                        }
+                        Text("SON İŞLEMLER", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Card(Modifier.weight(1f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (trades.isEmpty()) Text("Henüz işlem gerçekleşmedi.", color = Muted, fontSize = 10.sp)
+                                else trades.take(5).forEach { Text(it, color = Muted, fontSize = 10.sp, maxLines = 1) }
+                            }
+                        }
+                        if (lastError.isNotBlank()) Text("SON HATA: $lastError", color = Color(0xFFFFB86B), fontSize = 9.sp, maxLines = 2)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniStat(title: String, value: String, modifier: Modifier = Modifier) {
+    Card(modifier, colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, color = Muted, fontSize = 8.sp, maxLines = 1)
+            Text(value, color = White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
     }
 }
