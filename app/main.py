@@ -41,6 +41,37 @@ async def ticker(symbol: str):
     return {"symbol": symbol, "price": rows[-1][4], "source": "Binance Spot klines"}
 
 
+
+@app.get("/market/top")
+async def top_market():
+    # Binance Spot 24h quote volume ranking, limited to USDT markets.
+    excluded = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE", "USDS"}
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.get("https://api.binance.com/api/v3/ticker/24hr")
+            response.raise_for_status()
+            rows = response.json()
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Binance 24 saatlik piyasa verisi alınamadı") from exc
+
+    ranked = []
+    for row in rows:
+        symbol = str(row.get("symbol", ""))
+        if not symbol.endswith("USDT"):
+            continue
+        base = symbol[:-4]
+        if base in excluded or base.endswith(("UP", "DOWN", "BULL", "BEAR")):
+            continue
+        try:
+            price = float(row.get("lastPrice", 0))
+            volume = float(row.get("quoteVolume", 0))
+        except (TypeError, ValueError):
+            continue
+        if price > 0 and volume > 0:
+            ranked.append({"symbol": symbol, "price": price, "quote_volume_usdt": volume})
+    ranked.sort(key=lambda item: item["quote_volume_usdt"], reverse=True)
+    return {"source": "Binance Spot 24h quote volume", "count": min(20, len(ranked)), "items": ranked[:20]}
+
 @app.get("/paper/config")
 async def paper_config():
     return {"initial_balance_usdt": 1000, "strategy": "balanced_multi_factor",
