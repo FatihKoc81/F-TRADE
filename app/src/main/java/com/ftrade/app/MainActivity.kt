@@ -68,7 +68,10 @@ fun FTradeScreen() {
     var positions by remember { mutableStateOf<List<String>>(emptyList()) }
     var trades by remember { mutableStateOf<List<String>>(emptyList()) }
     var prices by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var agentCards by remember { mutableStateOf<List<String>>(emptyList()) }
+    var agentCards by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var lastCycle by remember { mutableStateOf("Henüz döngü yok") }
+    var tradeCount by remember { mutableStateOf("0") }
+    var lastError by remember { mutableStateOf("") }
     var candidates by remember { mutableStateOf("Henüz sinyal yok") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -92,12 +95,16 @@ fun FTradeScreen() {
                 val t = hist!!.getJSONObject(i)
                 "${t.optString("side")} ${t.optString("symbol").removeSuffix("USDT")} • ${fmt.format(t.optDouble("pnl"))} USDT"
             }.reversed()
-            error = paper.optString("last_error")
+            error = ""
+            lastError = paper.optString("last_error").takeUnless { it == "null" } ?: ""
+            val cycleTs = paper.optDouble("last_cycle", 0.0)
+            lastCycle = if (cycleTs > 0) java.text.SimpleDateFormat("HH:mm:ss", Locale("tr", "TR")).format(java.util.Date((cycleTs * 1000).toLong())) else "Henüz döngü yok"
+            tradeCount = (paper.optJSONArray("recent_trades")?.length() ?: 0).toString()
             val agentData = api("/agents/status")
             val agentArray = agentData.optJSONArray("agents")
             agentCards = (0 until (agentArray?.length() ?: 0)).map { i ->
                 val a = agentArray!!.getJSONObject(i)
-                "${a.optString("name")} • ${a.optString("state")} • ${a.optString("detail")}"
+                a.optString("name") to "${a.optString("state")} • ${a.optString("detail")}"
             }
             val candidateArray = agentData.optJSONArray("candidates")
             candidates = if (candidateArray == null || candidateArray.length() == 0) "Şu anda onaylı alım adayı yok" else
@@ -196,10 +203,35 @@ fun FTradeScreen() {
                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("CANLI AJAN TERMİNALİ", color = Green, fontWeight = FontWeight.Black, fontSize = 17.sp)
                             Text("BINANCE SPOT • 8 UZMAN MODÜL", color = Muted, fontSize = 10.sp)
-                            agentCards.forEach { line ->
-                                Text(line, color = White, fontSize = 10.sp)
+                            agentCards.chunked(2).forEach { pair ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    pair.forEach { agent ->
+                                        Card(Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = Color(0xFF0A1914)), shape = RoundedCornerShape(12.dp)) {
+                                            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                Text(agent.first, color = Green, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                                                Text(agent.second, color = Muted, fontSize = 9.sp, lineHeight = 13.sp)
+                                            }
+                                        }
+                                    }
+                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Surface(color = Color(0xFF0A1914), shape = RoundedCornerShape(10.dp)) {
+                                    Column(Modifier.weight(1f).padding(10.dp)) {
+                                        Text("SON TARAMA", color = Muted, fontSize = 9.sp)
+                                        Text(lastCycle, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Surface(color = Color(0xFF0A1914), shape = RoundedCornerShape(10.dp)) {
+                                    Column(Modifier.weight(1f).padding(10.dp)) {
+                                        Text("KAYITLI İŞLEM", color = Muted, fontSize = 9.sp)
+                                        Text(tradeCount, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
                             }
                             Text("SİNYAL ADAYLARI: $candidates", color = Green, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            if (lastError.isNotBlank()) Text("SON HATA: $lastError", color = Color(0xFFFFB86B), fontSize = 10.sp)
                             Text("Zincir üstü balina cüzdan verisi yerine Binance hacim radarı kullanılır.", color = Muted, fontSize = 9.sp)
                         }
                     }
