@@ -8,11 +8,34 @@ android {
     namespace = "com.ftrade.app"
     compileSdk = 35
     defaultConfig {
+        // Keep this ID unchanged for every future update.
         applicationId = "com.ftrade.terminal.v133"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.3.4"
+        versionCode = 10
+        versionName = "1.4.0"
+    }
+    signingConfigs {
+        create("release") {
+            val encodedStore = System.getenv("ANDROID_KEYSTORE_BASE64")
+            val storePasswordValue = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            val keyAliasValue = System.getenv("ANDROID_KEY_ALIAS")
+            val keyPasswordValue = System.getenv("ANDROID_KEY_PASSWORD")
+            if (!encodedStore.isNullOrBlank() && !storePasswordValue.isNullOrBlank() && !keyAliasValue.isNullOrBlank() && !keyPasswordValue.isNullOrBlank()) {
+                val keystoreFile = rootProject.file("ftrade-release.jks")
+                keystoreFile.writeBytes(java.util.Base64.getDecoder().decode(encodedStore))
+                storeFile = keystoreFile
+                storePassword = storePasswordValue
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+            }
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = false
+        }
     }
     buildFeatures { compose = true }
     compileOptions {
