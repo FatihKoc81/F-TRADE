@@ -80,12 +80,12 @@ fun FTradeScreen() {
             val pos = paper.optJSONArray("positions")
             positions = (0 until (pos?.length() ?: 0)).map { i ->
                 val p = pos!!.getJSONObject(i)
-                "${p.optString("symbol").removeSuffix("USDT")} • ${fmt.format(p.optDouble("quantity"))}"
+                "${p.optString("symbol").removeSuffix("USDT")} • ${fmt.format(p.optDouble("qty"))}"
             }
             val hist = paper.optJSONArray("recent_trades")
             trades = (0 until (hist?.length() ?: 0)).map { i ->
                 val t = hist!!.getJSONObject(i)
-                "${t.optString("side")} ${t.optString("symbol").removeSuffix("USDT")} • ${fmt.format(t.optDouble("pnl_usdt"))} USDT"
+                "${t.optString("side")} ${t.optString("symbol").removeSuffix("USDT")} • ${fmt.format(t.optDouble("pnl"))} USDT"
             }.reversed()
             error = paper.optString("last_error")
             val fresh = mutableMapOf<String, String>()
