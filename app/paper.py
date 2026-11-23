@@ -226,9 +226,19 @@ class PaperEngine:
                 day_key, day_start = today, peak
             positions = {p["symbol"]: p for p in self.store.positions()}
             market = {}
-            async with httpx.AsyncClient(timeout=15) as client:
-                for symbol in SYMBOLS:
-                    market[symbol] = await self.candles(client, symbol)
+            async with httpx.AsyncClient(timeout=20) as client:
+                fetched = await asyncio.gather(
+                    *(self.candles(client, symbol) for symbol in SYMBOLS),
+                    return_exceptions=True
+                )
+            failures = []
+            for symbol, rows in zip(SYMBOLS, fetched):
+                if isinstance(rows, Exception):
+                    failures.append(f"{symbol}: {str(rows)[:100]}")
+                elif rows:
+                    market[symbol] = rows
+            if not market:
+                raise RuntimeError("Binance mum verisi alınamadı: " + "; ".join(failures))
             marks = {s: rows[-1][4] for s, rows in market.items() if rows}
             equity = cash + sum(p["qty"] * marks.get(s, p["entry"])
                                 for s, p in positions.items())
