@@ -7,9 +7,7 @@ from app.paper import auto_loop, engine, SYMBOLS, analyze
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Start the simulated engine automatically after every server restart.
-    # This only enables paper trading; real exchange orders remain disabled.
-    engine.store.set_enabled(True)
+    # Respect the persisted user start/stop choice across server restarts.
     task = asyncio.create_task(auto_loop())
     yield
     task.cancel()
