@@ -8,11 +8,11 @@ android {
     namespace = "com.ftrade.app"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.ftrade.mobile"
+        applicationId = "com.ftrade.terminal"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.3.0"
+        versionCode = 6
+        versionName = "1.3.1"
     }
     buildFeatures { compose = true }
     compileOptions {
