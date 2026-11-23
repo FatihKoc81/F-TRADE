@@ -11,6 +11,7 @@ android {
     compileSdk = 35
     defaultConfig {
         // Keep this ID unchanged for every future update.
+// Release signing uses the same repository keystore for every version.
         applicationId = "com.ftrade.terminal.v133"
         minSdk = 26
         targetSdk = 35
