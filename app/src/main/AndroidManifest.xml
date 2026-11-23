@@ -3,7 +3,7 @@
     <application
         android:allowBackup="true"
         android:label="F-TRADE"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@drawable/ic_ftrade_mark"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
         <activity
