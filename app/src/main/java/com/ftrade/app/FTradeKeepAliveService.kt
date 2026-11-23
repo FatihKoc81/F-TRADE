@@ -57,7 +57,7 @@ class FTradeKeepAliveService : Service() {
     }
 
     private suspend fun request(path: String): String = withContext(Dispatchers.IO) {
-        val connection = (URL("https://f-trade-api.onrender.com" + path).openConnection() as HttpURLConnection).apply {
+        val connection = (URL("http://127.0.0.1:8000" + path).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20000
             readTimeout = 20000
             requestMethod = "GET"
