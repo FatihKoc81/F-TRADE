@@ -73,6 +73,7 @@ fun FTradeScreen() {
     var tradeCount by remember { mutableStateOf("0") }
     var lastError by remember { mutableStateOf("") }
     var candidates by remember { mutableStateOf("Henüz sinyal yok") }
+    var signalDetails by remember { mutableStateOf("Sinyal puanları yükleniyor…") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val symbols = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
@@ -109,6 +110,13 @@ fun FTradeScreen() {
             val candidateArray = agentData.optJSONArray("candidates")
             candidates = if (candidateArray == null || candidateArray.length() == 0) "Şu anda onaylı alım adayı yok" else
                 (0 until candidateArray.length()).joinToString(" • ") { candidateArray.optString(it).removeSuffix("USDT") }
+            val diagnostics = agentData.optJSONObject("diagnostics")
+            signalDetails = if (diagnostics == null || diagnostics.length() == 0) "Parite analizi bekleniyor" else {
+                diagnostics.keys().asSequence().map { symbol ->
+                    val d = diagnostics.optJSONObject(symbol) ?: JSONObject()
+                    "${symbol.removeSuffix("USDT")}: ${d.optInt("score")}/7 • ${d.optString("reason")}"
+                }.joinToString("\n")
+            }
             val fresh = coroutineScope {
                 symbols.map { symbol ->
                     async {
@@ -231,6 +239,7 @@ fun FTradeScreen() {
                                 }
                             }
                             Text("SİNYAL ADAYLARI: $candidates", color = White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text("PARİTE TEŞHİSİ\n$signalDetails", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
                             if (lastError.isNotBlank()) Text("SON HATA: $lastError", color = Color(0xFFFFB86B), fontSize = 10.sp)
                             Text("Zincir üstü balina cüzdan verisi yerine Binance hacim radarı kullanılır.", color = Muted, fontSize = 9.sp)
                         }
