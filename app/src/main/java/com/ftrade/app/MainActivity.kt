@@ -119,7 +119,7 @@ fun FTradeScreen() {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("F-TRADE", color = Green, fontSize = 28.sp, fontWeight = FontWeight.Black)
-                            Text("KRİPTO • OTOMATİK PAPER TRADING", color = Muted, fontSize = 10.sp, letterSpacing = 1.2.sp)
+                            Text("KRİPTO • ÇOKLU FAKTÖRLÜ PAPER TRADING", color = Muted, fontSize = 10.sp, letterSpacing = 1.2.sp)
                         }
                         Surface(color = Color(0xFF173B2B), shape = RoundedCornerShape(50)) {
                             Text("● SİMÜLASYON", Modifier.padding(12.dp), color = Green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -133,7 +133,7 @@ fun FTradeScreen() {
                             Text(cash, color = White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
                             Text("Başlangıç: 1.000,00 USDT", color = Muted, fontSize = 12.sp)
                             Spacer(Modifier.height(8.dp))
-                            Text("Strateji: DENGELİ • EMA 9/21 + RSI 14", color = Green, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("DENGELİ ÇOKLU SİNYAL • EMA / MACD / RSI / ATR / HACİM", color = Green, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -141,7 +141,7 @@ fun FTradeScreen() {
                     Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
                         Column(Modifier.fillMaxWidth().padding(16.dp)) {
                             Text("OTOMATİK SİMÜLASYON", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text(if (autoEnabled) "Otomatik strateji aktif" else "Otomatik strateji kapalı", color = if (autoEnabled) Green else Muted, fontSize = 12.sp)
+                            Text(if (autoEnabled) "Otomatik sanal strateji aktif" else "Otomatik strateji kapalı", color = if (autoEnabled) Green else Muted, fontSize = 12.sp)
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Button(
