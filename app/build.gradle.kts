@@ -11,8 +11,8 @@ android {
         applicationId = "com.ftrade.terminal.v133"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.3.3"
+        versionCode = 9
+        versionName = "1.3.4"
     }
     buildFeatures { compose = true }
     compileOptions {
