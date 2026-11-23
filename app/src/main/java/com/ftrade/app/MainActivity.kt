@@ -17,6 +17,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -65,6 +68,8 @@ fun FTradeScreen() {
     var positions by remember { mutableStateOf<List<String>>(emptyList()) }
     var trades by remember { mutableStateOf<List<String>>(emptyList()) }
     var prices by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var agentCards by remember { mutableStateOf<List<String>>(emptyList()) }
+    var candidates by remember { mutableStateOf("Henüz sinyal yok") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val symbols = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
@@ -88,10 +93,22 @@ fun FTradeScreen() {
                 "${t.optString("side")} ${t.optString("symbol").removeSuffix("USDT")} • ${fmt.format(t.optDouble("pnl"))} USDT"
             }.reversed()
             error = paper.optString("last_error")
-            val fresh = mutableMapOf<String, String>()
-            for (symbol in symbols) {
-                val tick = api("/market/ticker/$symbol")
-                fresh[symbol] = "$" + fmt.format(tick.optString("price").toDoubleOrNull() ?: tick.optDouble("price"))
+            val agentData = api("/agents/status")
+            val agentArray = agentData.optJSONArray("agents")
+            agentCards = (0 until (agentArray?.length() ?: 0)).map { i ->
+                val a = agentArray!!.getJSONObject(i)
+                "${a.optString("name")} • ${a.optString("state")} • ${a.optString("detail")}"
+            }
+            val candidateArray = agentData.optJSONArray("candidates")
+            candidates = if (candidateArray == null || candidateArray.length() == 0) "Şu anda onaylı alım adayı yok" else
+                (0 until candidateArray.length()).joinToString(" • ") { candidateArray.optString(it).removeSuffix("USDT") }
+            val fresh = coroutineScope {
+                symbols.map { symbol ->
+                    async {
+                        val tick = api("/market/ticker/$symbol")
+                        symbol to ("$" + fmt.format(tick.optString("price").toDoubleOrNull() ?: tick.optDouble("price")))
+                    }
+                }.awaitAll().toMap()
             }
             prices = fresh
             status = if (serverOnline) "Render sunucusu bağlı • Binance verisi güncel" else "Sunucu yanıtı geçersiz"
@@ -171,6 +188,19 @@ fun FTradeScreen() {
                             }
                             Text(status, color = Muted, fontSize = 11.sp)
                             if (error.isNotBlank() && error != "null") Text("Uyarı: $error", color = Color(0xFFFFB86B), fontSize = 11.sp)
+                        }
+                    }
+                }
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("CANLI AJAN TERMİNALİ", color = Green, fontWeight = FontWeight.Black, fontSize = 17.sp)
+                            Text("BINANCE SPOT • 8 UZMAN MODÜL", color = Muted, fontSize = 10.sp)
+                            agentCards.forEach { line ->
+                                Text(line, color = White, fontSize = 10.sp)
+                            }
+                            Text("SİNYAL ADAYLARI: $candidates", color = Green, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Zincir üstü balina cüzdan verisi yerine Binance hacim radarı kullanılır.", color = Muted, fontSize = 9.sp)
                         }
                     }
                 }
