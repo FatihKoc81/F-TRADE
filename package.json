@@ -1,0 +1,26 @@
+{
+  "name": "f-trade",
+  "version": "1.0.0",
+  "description": "AI-assisted cryptocurrency paper-trading platform. This repository is independent of APEX.",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FatihKoc81/F-TRADE.git"
+  },
+  "keywords": [],
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/FatihKoc81/F-TRADE/issues"
+  },
+  "homepage": "https://github.com/FatihKoc81/F-TRADE#readme",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "openai": "^7.62.0"
+  }
+}
