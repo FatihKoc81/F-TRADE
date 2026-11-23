@@ -70,7 +70,7 @@ fun FTradeScreen() {
     var cash by remember { mutableStateOf("1.000,00") }
     var positions by remember { mutableStateOf<List<String>>(emptyList()) }
     var trades by remember { mutableStateOf<List<String>>(emptyList()) }
-    var prices by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var prices by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
     var agentCards by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var lastCycle by remember { mutableStateOf("Henüz döngü yok") }
     var tradeCount by remember { mutableStateOf("0") }
@@ -79,7 +79,6 @@ fun FTradeScreen() {
     var signalDetails by remember { mutableStateOf("Sinyal puanları yükleniyor…") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    val symbols = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
     val fmt = remember { NumberFormat.getNumberInstance(Locale.US).apply { minimumFractionDigits = 2; maximumFractionDigits = 2 } }
 
     suspend fun refresh() {
@@ -120,15 +119,15 @@ fun FTradeScreen() {
                     "${symbol.removeSuffix("USDT")}: ${d.optInt("score")}/7 • ${d.optString("reason")}"
                 }.joinToString("\n")
             }
-            val fresh = coroutineScope {
-                symbols.map { symbol ->
-                    async {
-                        val tick = api("/market/ticker/$symbol")
-                        symbol to ("$" + fmt.format(tick.optString("price").toDoubleOrNull() ?: tick.optDouble("price")))
-                    }
-                }.awaitAll().toMap()
+            val market = api("/market/top")
+            val items = market.optJSONArray("items")
+            prices = (0 until (items?.length() ?: 0)).map { i ->
+                val item = items!!.getJSONObject(i)
+                val symbol = item.optString("symbol").removeSuffix("USDT")
+                val price = item.optDouble("price")
+                val volume = item.optDouble("quote_volume_usdt")
+                Triple(symbol, "$" + fmt.format(price), "$" + fmt.format(volume / 1_000_000.0) + "M")
             }
-            prices = fresh
             status = if (serverOnline) "Render sunucusu bağlı • Binance verisi güncel" else "Sunucu yanıtı geçersiz"
         } catch (e: Exception) {
             serverOnline = false
@@ -273,16 +272,25 @@ fun FTradeScreen() {
                         }
                     }
                     2 -> {
-                        Text("PİYASA VERİSİ  ·  BINANCE SPOT", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        symbols.forEach { symbol ->
-                            Card(Modifier.fillMaxWidth().weight(1f), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
-                                Row(Modifier.fillMaxSize().padding(horizontal = 15.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(symbol.removeSuffix("USDT"), color = White, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                    Text(prices[symbol] ?: "—", color = Green, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("EN ÇOK İŞLEM GÖREN 20 COIN", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("BINANCE SPOT  ·  24 SAATLİK HACME GÖRE", color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            prices.chunked(2).forEachIndexed { index, pair ->
+                                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    pair.forEach { coin ->
+                                        Card(Modifier.weight(1f).fillMaxHeight(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(10.dp)) {
+                                            Column(Modifier.fillMaxSize().padding(horizontal = 9.dp, vertical = 5.dp), verticalArrangement = Arrangement.Center) {
+                                                Text(coin.first, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                                Text(coin.second, color = Green, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                                Text("Hacim  " + coin.third, color = Muted, fontSize = 8.sp, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                                 }
                             }
                         }
-                        Text("Fiyatlar otomatik yenilenir.", color = Muted, fontSize = 9.sp)
+                        Text("24 saatlik USDT işlem hacmine göre sıralanır · Otomatik yenilenir", color = Muted, fontSize = 8.sp, maxLines = 1)
                     }
                     else -> {
                         Text("PORTFÖY  ·  SANAL HESAP", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
