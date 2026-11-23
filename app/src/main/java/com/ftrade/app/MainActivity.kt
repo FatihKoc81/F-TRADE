@@ -30,7 +30,7 @@ import java.net.URL
 import java.text.NumberFormat
 import java.util.Locale
 
-private const val API = "https://f-trade-api.onrender.com"
+private const val API = "http://127.0.0.1:8000"
 private val Bg = Color(0xFF090C12)
 private val Panel = Color(0xFF151B24)
 private val Green = Color(0xFF86A9D8)
