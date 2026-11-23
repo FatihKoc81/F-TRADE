@@ -42,7 +42,7 @@ class FTradeKeepAliveService : Service() {
                         paper.contains("\"auto_enabled\": true")
                     if (health.contains("\"status\":\"ok\"") && enabled) {
                         "Sunucu aktif • sanal motor çalışıyor"
-                    } else if (health.contains("\"status\":\"ok\")) {
+                    } else if (health.contains("\"status\":\"ok\"")) {
                         "Sunucu bağlı • motor durdurulmuş"
                     } else {
                         "Sunucu yanıtı kontrol ediliyor"
