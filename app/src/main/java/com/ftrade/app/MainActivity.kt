@@ -29,11 +29,11 @@ import java.text.NumberFormat
 import java.util.Locale
 
 private const val API = "https://f-trade-api.onrender.com"
-private val Bg = Color(0xFF07110E)
-private val Panel = Color(0xFF10221B)
-private val Green = Color(0xFF32D583)
-private val Muted = Color(0xFF9BB5A8)
-private val White = Color(0xFFF3FFF8)
+private val Bg = Color(0xFF0B0D11)
+private val Panel = Color(0xFF171C23)
+private val Green = Color(0xFFD6B36A)
+private val Muted = Color(0xFF9AA5B1)
+private val White = Color(0xFFF1F3F6)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -145,8 +145,8 @@ fun FTradeScreen() {
                             Text("F-TRADE", color = Green, fontSize = 28.sp, fontWeight = FontWeight.Black)
                             Text("KRİPTO • ÇOKLU FAKTÖRLÜ PAPER TRADING", color = Muted, fontSize = 10.sp, letterSpacing = 1.2.sp)
                         }
-                        Surface(color = Color(0xFF173B2B), shape = RoundedCornerShape(50)) {
-                            Text("● SİMÜLASYON", Modifier.padding(12.dp), color = Green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Surface(color = Color(0xFF29251C), shape = RoundedCornerShape(50)) {
+                            Text("● PAPER MODE", Modifier.padding(12.dp), color = Green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -157,7 +157,7 @@ fun FTradeScreen() {
                             Text(cash, color = White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
                             Text("Başlangıç: 1.000,00 USDT", color = Muted, fontSize = 12.sp)
                             Spacer(Modifier.height(8.dp))
-                            Text("DENGELİ ÇOKLU SİNYAL • EMA / MACD / RSI / ATR / HACİM", color = Green, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("DENGELİ STRATEJİ  ·  EMA / MACD / RSI / ATR / HACİM", color = Muted, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -201,12 +201,12 @@ fun FTradeScreen() {
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("CANLI AJAN TERMİNALİ", color = Green, fontWeight = FontWeight.Black, fontSize = 17.sp)
-                            Text("BINANCE SPOT • 8 UZMAN MODÜL", color = Muted, fontSize = 10.sp)
+                            Text("İŞLEM MASASI", color = White, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                            Text("BINANCE SPOT  /  8 ANALİZ MODÜLÜ", color = Muted, fontSize = 10.sp)
                             agentCards.chunked(2).forEach { pair ->
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     pair.forEach { agent ->
-                                        Card(Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = Color(0xFF0A1914)), shape = RoundedCornerShape(12.dp)) {
+                                        Card(Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = Color(0xFF10151B)), shape = RoundedCornerShape(12.dp)) {
                                             Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                                 Text(agent.first, color = Green, fontWeight = FontWeight.Bold, fontSize = 10.sp)
                                                 Text(agent.second, color = Muted, fontSize = 9.sp, lineHeight = 13.sp)
@@ -230,13 +230,13 @@ fun FTradeScreen() {
                                     }
                                 }
                             }
-                            Text("SİNYAL ADAYLARI: $candidates", color = Green, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text("SİNYAL ADAYLARI: $candidates", color = White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             if (lastError.isNotBlank()) Text("SON HATA: $lastError", color = Color(0xFFFFB86B), fontSize = 10.sp)
                             Text("Zincir üstü balina cüzdan verisi yerine Binance hacim radarı kullanılır.", color = Muted, fontSize = 9.sp)
                         }
                     }
                 }
-                item { Text("PİYASA", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+                item { Text("PİYASA VERİSİ", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
                 items(symbols) { symbol ->
                     Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(15.dp)) {
                         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
