@@ -42,8 +42,8 @@ class MainActivity : ComponentActivity() {
 private suspend fun api(path: String, method: String = "GET"): JSONObject = withContext(Dispatchers.IO) {
     val connection = (URL(API + path).openConnection() as HttpURLConnection).apply {
         requestMethod = method
-        connectTimeout = 15000
-        readTimeout = 15000
+        connectTimeout = 45000
+        readTimeout = 45000
         setRequestProperty("Accept", "application/json")
     }
     try {
