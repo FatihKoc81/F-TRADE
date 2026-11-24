@@ -7,7 +7,30 @@ from datetime import datetime, timezone
 
 import httpx
 
+# Fallback pairs are used only if Binance's 24h ranking endpoint is unavailable.
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
+EXCLUDED_BASES = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE", "USDS"}
+
+async def top_volume_symbols(client, limit=21):
+    response = await client.get("https://api.binance.com/api/v3/ticker/24hr")
+    response.raise_for_status()
+    ranked = []
+    for row in response.json():
+        symbol = str(row.get("symbol", ""))
+        if not symbol.endswith("USDT"):
+            continue
+        base = symbol[:-4]
+        if base in EXCLUDED_BASES or base.endswith(("UP", "DOWN", "BULL", "BEAR")):
+            continue
+        try:
+            price = float(row.get("lastPrice", 0))
+            volume = float(row.get("quoteVolume", 0))
+        except (TypeError, ValueError):
+            continue
+        if price > 0 and volume > 0:
+            ranked.append({"symbol": symbol, "price": price, "quote_volume_usdt": volume})
+    ranked.sort(key=lambda item: item["quote_volume_usdt"], reverse=True)
+    return ranked[:limit]
 INTERVAL = "5m"
 START_BALANCE = 1000.0
 FEE_RATE = 0.001
@@ -226,13 +249,19 @@ class PaperEngine:
                 day_key, day_start = today, peak
             positions = {p["symbol"]: p for p in self.store.positions()}
             market = {}
-            async with httpx.AsyncClient(timeout=20) as client:
+            failures = []
+            async with httpx.AsyncClient(timeout=25) as client:
+                try:
+                    ranked = await top_volume_symbols(client, 21)
+                    symbols = [item["symbol"] for item in ranked] or list(SYMBOLS)
+                except Exception as exc:
+                    failures.append(f"24h volume ranking: {str(exc)[:100]}")
+                    symbols = list(SYMBOLS)
                 fetched = await asyncio.gather(
-                    *(self.candles(client, symbol) for symbol in SYMBOLS),
+                    *(self.candles(client, symbol) for symbol in symbols),
                     return_exceptions=True
                 )
-            failures = []
-            for symbol, rows in zip(SYMBOLS, fetched):
+            for symbol, rows in zip(symbols, fetched):
                 if isinstance(rows, Exception):
                     failures.append(f"{symbol}: {str(rows)[:100]}")
                 elif rows:
@@ -306,7 +335,7 @@ class PaperEngine:
             "last_cycle": state["last_cycle"], "last_error": state["last_error"],
             "risk": {"risk_per_trade": RISK_FRACTION, "max_daily_loss": MAX_DAILY_LOSS,
                      "max_drawdown": MAX_DRAWDOWN, "max_positions": MAX_POSITIONS},
-            "strategy": {"name": "balanced_multi_factor",
+            "scan_universe": 21, "scan_interval_seconds": 60,\n            "strategy": {"name": "balanced_multi_factor",
                 "features": ["EMA20/50", "EMA50/200 market regime", "MACD",
                     "RSI14", "ATR14 volatility filter", "volume confirmation"],
                 "stop": "2.2 x ATR", "take_profit": "2R",
