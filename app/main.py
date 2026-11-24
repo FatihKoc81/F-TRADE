@@ -5,6 +5,7 @@ import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from app.paper import auto_loop, engine, SYMBOLS, analyze, top_volume_symbols
+from app.agents.router import router as ai_agents_router
 
 
 @asynccontextmanager
@@ -22,6 +23,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="F-TRADE", version="0.3.0",
               description="Research and paper trading only. Live orders disabled.",
               lifespan=lifespan)
+
+app.include_router(ai_agents_router)
 
 
 @app.get("/health")
