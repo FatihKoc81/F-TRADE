@@ -299,21 +299,42 @@ fun FTradeScreen() {
                     2 -> {
                         Text("PORTFÖY  ·  SANAL HESAP", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
-                            Column(Modifier.fillMaxWidth().padding(13.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("TOPLAM NAKİT", color = Muted, fontSize = 9.sp)
                                 Text("$cash USDT", color = White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                                Text("Açık pozisyonların anlık değeri: ${fmt.format(positionsTotal)} USDT", color = Green, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text("TOPLAM PORTFÖY: ${fmt.format(accountTotal)} USDT", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 Text("Açık pozisyon: ${positions.size}  ·  Son işlem: $tradeCount", color = Muted, fontSize = 10.sp)
                             }
                         }
-                        Text("AÇIK POZİSYONLAR", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Card(Modifier.weight(1f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
-                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                if (positions.isEmpty()) Text("Henüz açık sanal pozisyon yok.", color = Muted, fontSize = 10.sp)
-                                else positions.take(5).forEach { Text(it, color = Green, fontSize = 11.sp) }
+                        Text("AÇIK POZİSYONLAR  ·  ANLIK DEĞER", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Card(Modifier.weight(1.15f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+                            Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                if (positions.isEmpty()) {
+                                    Text("Henüz açık sanal pozisyon yok.", color = Muted, fontSize = 10.sp)
+                                } else {
+                                    positions.take(5).forEach { p ->
+                                        Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(p.symbol, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                Text("Adet ${fmt.format(p.qty)}  ·  Fiyat ${fmt.format(p.currentPrice)}", color = Muted, fontSize = 9.sp)
+                                            }
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text("${fmt.format(p.marketValue)} USDT", color = Green, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                Text("P/L ${if (p.unrealizedPnl >= 0) "+" else ""}${fmt.format(p.unrealizedPnl)}", color = if (p.unrealizedPnl >= 0) Green else Color(0xFFFF8B8B), fontSize = 9.sp)
+                                            }
+                                        }
+                                        Divider(color = Color(0xFF293241))
+                                    }
+                                    Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("AÇIK POZİSYON TOPLAMI", color = White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                        Text("${fmt.format(positionsTotal)} USDT", color = Green, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
                             }
                         }
                         Text("SON İŞLEMLER", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Card(Modifier.weight(1f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+                        Card(Modifier.weight(0.85f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
                             Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (trades.isEmpty()) Text("Henüz işlem gerçekleşmedi.", color = Muted, fontSize = 10.sp)
                                 else trades.take(5).forEach { Text(it, color = Muted, fontSize = 10.sp, maxLines = 1) }
