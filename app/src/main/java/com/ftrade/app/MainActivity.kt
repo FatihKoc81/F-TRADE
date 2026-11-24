@@ -481,24 +481,36 @@ private fun FTradeScreen() {
         containerColor = Color.Transparent,
         bottomBar = { BottomNav(tab) { tab = it } }
     ) { inner ->
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(BgTop, Bg, Bg))).padding(inner)) {
-            LazyColumn(
-                Modifier.fillMaxSize().padding(horizontal = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(top = 10.dp, bottom = 16.dp)
-            ) {
-                item { Header(ui.online) }
-                if (!ui.online || ui.serverOutdated) item { ServerBanner(ui) }
-                if (tab == 1 || update.available) item {
-                    UpdateCard(update, installedVersion, ui, { startUpdate() }, { updateServer() }) {
-                        scope.launch { checkForUpdate(update, installedVersion) }
+        Column(
+            Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(BgTop, Bg, Bg))).padding(inner)
+                .padding(horizontal = 12.dp).padding(top = 8.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Header(ui.online)
+            if (tab == 0) {
+                // Compact notices so the portfolio page keeps its fixed layout.
+                if (!ui.online || ui.serverOutdated) NoticePill(
+                    if (ui.online) "Termux sunucusu eski · ÖZET > GÜNCELLEME" else "Motor çevrimdışı · Termux'ta start-termux.sh",
+                    Warn) { tab = 1 }
+                if (update.available) NoticePill("Yeni sürüm v${update.release?.version} · İNDİR VE KUR", Neon) { tab = 1; startUpdate() }
+                PortfolioScreen(ui, Modifier.weight(1f))
+            } else {
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    if (!ui.online || ui.serverOutdated) item { ServerBanner(ui) }
+                    if (tab == 1 || update.available) item {
+                        UpdateCard(update, installedVersion, ui, { startUpdate() }, { updateServer() }) {
+                            scope.launch { checkForUpdate(update, installedVersion) }
+                        }
                     }
-                }
-                when (tab) {
-                    0 -> portfolioTab(ui)
-                    1 -> summaryTab(ui, onStart, onStop) { confirmReset = true }
-                    2 -> analysisTab(ui) { action("/learning/optimize") }
-                    else -> marketTab(ui)
+                    when (tab) {
+                        1 -> summaryTab(ui, onStart, onStop) { confirmReset = true }
+                        2 -> analysisTab(ui) { action("/learning/optimize") }
+                        else -> marketTab(ui)
+                    }
                 }
             }
         }
@@ -506,28 +518,43 @@ private fun FTradeScreen() {
 }
 
 @Composable
+private fun NoticePill(text: String, color: Color, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(10.dp)).clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+        Spacer(Modifier.width(8.dp))
+        Text(text, color = White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
 private fun Header(online: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Image(painterResource(R.drawable.ftrade_icon), contentDescription = "F-TRADE logosu",
-            modifier = Modifier.size(64.dp))
-        Spacer(Modifier.width(10.dp))
+            modifier = Modifier.size(60.dp))
+        Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text("F-TRADE", fontSize = 30.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic,
-                letterSpacing = 1.sp,
-                style = TextStyle(brush = Brush.linearGradient(listOf(Color(0xFF3FA9FF), Color(0xFFDDE6F0), Color(0xFFA9B6C6)))))
-            Text("DIGITAL ASSET / PAPER TERMINAL", color = Muted, fontSize = 8.sp, letterSpacing = 0.6.sp,
+                letterSpacing = 0.5.sp, maxLines = 1,
+                style = TextStyle(brush = Brush.linearGradient(listOf(Color(0xFF2E9BFF), Color(0xFFE8EEF5), Color(0xFFB8C4D2), Color(0xFFF4F7FA)))))
+            Text("DIGITAL ASSET / PAPER TERMINAL", color = White.copy(alpha = 0.85f), fontSize = 9.sp, letterSpacing = 0.3.sp,
                 maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
         }
         val tint = if (online) Up else Warn
         Row(
-            Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF071A16).copy(alpha = if (online) 1f else 0.3f))
-                .border(1.dp, tint.copy(alpha = 0.6f), RoundedCornerShape(50))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.shadow(6.dp, RoundedCornerShape(50), ambientColor = tint, spotColor = tint)
+                .clip(RoundedCornerShape(50)).background(Color(0xFF06231C).copy(alpha = if (online) 1f else 0.35f))
+                .border(1.5.dp, tint.copy(alpha = 0.7f), RoundedCornerShape(50))
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
-            Spacer(Modifier.width(6.dp))
-            Text(if (online) "BAĞLI" else "ÇEVRİMDIŞI", color = White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Box(Modifier.size(9.dp).clip(CircleShape).background(tint))
+            Spacer(Modifier.width(7.dp))
+            Text(if (online) "BAĞLI" else "ÇEVRİMDIŞI", color = White, fontSize = 12.sp, fontWeight = FontWeight.Black)
         }
     }
 }
@@ -667,26 +694,27 @@ private fun GlowCard(modifier: Modifier = Modifier, padding: Dp = 14.dp, content
 
 @Composable
 private fun SectionTitle(text: String, icon: Int) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-        Icon(painterResource(icon), contentDescription = null, tint = NeonSoft, modifier = Modifier.size(26.dp))
-        Spacer(Modifier.width(10.dp))
-        Text(text, color = White, fontSize = 18.sp, fontWeight = FontWeight.Black)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(icon), contentDescription = null, tint = NeonSoft, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(9.dp))
+        Text(text, color = White, fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1)
     }
 }
 
 @Composable
 private fun TotalBar(label: String, value: String, icon: Int) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(10.dp), ambientColor = Neon, spotColor = Neon)
+            .clip(RoundedCornerShape(10.dp))
             .background(Brush.horizontalGradient(listOf(Color(0xFF0A2243), Color(0xFF07152A))))
-            .border(1.dp, Neon.copy(alpha = 0.8f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .border(1.dp, Neon.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(painterResource(icon), contentDescription = null, tint = NeonSoft, modifier = Modifier.size(22.dp))
+        Icon(painterResource(icon), contentDescription = null, tint = NeonSoft, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(10.dp))
-        Text(label, color = White, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        Text(value, color = NeonSoft, fontSize = 18.sp, fontWeight = FontWeight.Black)
+        Text(label, color = White, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1)
+        Text(value, color = NeonSoft, fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1)
     }
 }
 
@@ -706,19 +734,19 @@ private fun PnlChip(value: Double, pct: Double) {
     val c = pnlColor(value)
     Column(
         Modifier.clip(RoundedCornerShape(8.dp)).background(c.copy(alpha = 0.16f))
-            .border(1.dp, c.copy(alpha = 0.55f), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 3.dp),
+            .border(1.dp, c.copy(alpha = 0.55f), RoundedCornerShape(6.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(signed(value), color = c, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        Text(signed(pct) + "%", color = c.copy(alpha = 0.9f), fontSize = 9.sp, maxLines = 1)
+        Text(signed(value), color = c, fontSize = 10.sp, fontWeight = FontWeight.Black, maxLines = 1, lineHeight = 11.sp)
+        Text(signed(pct) + "%", color = c.copy(alpha = 0.9f), fontSize = 8.sp, maxLines = 1, lineHeight = 9.sp)
     }
 }
 
 @Composable
 private fun SideChip(side: String) {
     val c = if (side == "BUY") Up else Down
-    Box(Modifier.width(46.dp).clip(RoundedCornerShape(8.dp)).background(c.copy(alpha = 0.14f))
-        .border(1.dp, c.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(vertical = 4.dp),
+    Box(Modifier.width(44.dp).clip(RoundedCornerShape(7.dp)).background(c.copy(alpha = 0.14f))
+        .border(1.dp, c.copy(alpha = 0.6f), RoundedCornerShape(7.dp)).padding(vertical = 2.dp),
         contentAlignment = Alignment.Center) {
         Text(side, color = c, fontSize = 11.sp, fontWeight = FontWeight.Black)
     }
@@ -758,96 +786,141 @@ private fun Sparkline(points: List<Double>, modifier: Modifier) {
 }
 
 // ------------------------------------------------------------------ PORTFÖY
-private fun androidx.compose.foundation.lazy.LazyListScope.portfolioTab(ui: UiState) {
-    item { SectionTitle("PORTFÖY  ·  SANAL HESAP", R.drawable.ic_nav_portfolio) }
-    item {
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GlowCard(Modifier.weight(1.1f).fillMaxHeight()) {
-                Text("TOPLAM NAKİT (VARLIK)", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                Text("${fmt2(ui.cash)} USDT", color = White, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 1)
-                Spacer(Modifier.height(4.dp))
-                Text("Başlangıç: ${fmt2(START_BALANCE)} USDT", color = Muted, fontSize = 10.sp)
-                Spacer(Modifier.height(6.dp))
-                val pct = ui.totalPnl / START_BALANCE * 100
-                Text("${if (ui.totalPnl >= 0) "▲" else "▼"} ${signed(ui.totalPnl)} USDT (${signed(pct)}%)",
-                    color = pnlColor(ui.totalPnl), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Text("toplam portföy getirisi", color = Muted, fontSize = 9.sp)
+private val POS_ROW = 30.dp
+private val TRADE_ROW = 28.dp
+private const val VISIBLE_POSITIONS = 6
+
+/** Fixed-height portfolio page: only the positions and trade lists scroll, inside their cards. */
+@Composable
+private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        SectionTitle("PORTFÖY  ·  SANAL HESAP", R.drawable.ic_nav_portfolio)
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlowCard(Modifier.weight(1.45f).fillMaxHeight(), padding = 12.dp) {
+                Box {
+                    CandleDecoration(Modifier.matchParentSize().padding(start = 120.dp))
+                    Column {
+                        Text("TOPLAM NAKİT (VARLIK)", color = White.copy(alpha = 0.85f), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(4.dp))
+                        Text("${fmt2(ui.cash)} USDT", color = White, fontSize = 24.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                        Spacer(Modifier.height(4.dp))
+                        Text("Başlangıç: ${fmt2(START_BALANCE)} USDT", color = White.copy(alpha = 0.8f), fontSize = 10.sp)
+                        Spacer(Modifier.height(6.dp))
+                        val pct = ui.totalPnl / START_BALANCE * 100
+                        Text("${if (ui.totalPnl >= 0) "↑" else "↓"} ${signed(ui.totalPnl)} USDT  (${signed(pct)}%)",
+                            color = pnlColor(ui.totalPnl), fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                    }
+                }
             }
-            GlowCard(Modifier.weight(1f).fillMaxHeight()) {
+            GlowCard(Modifier.weight(1f).fillMaxHeight(), padding = 10.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(painterResource(R.drawable.ic_coins), null, tint = NeonSoft, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(6.dp))
                     Column {
-                        Text("PORTFÖY DEĞERİ", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        Text("${fmt2(ui.equity)} USDT", color = NeonSoft, fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                        Text("PORTFÖY DEĞERİ", color = White.copy(alpha = 0.85f), fontSize = 8.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text("${fmt2(ui.equity)} USDT", color = NeonSoft, fontSize = 14.sp, fontWeight = FontWeight.Black, maxLines = 1)
                     }
                 }
-                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Line)
-                KeyValue("Açık Pozisyon:", ui.positions.size.toString())
-                KeyValue("İşlem Sayısı:", ui.tradeCount.toString())
-                KeyValue("Gerçekleşen P/L:", "${signed(ui.realized)} USDT", pnlColor(ui.realized))
-                KeyValue("Açık P/L:", "${signed(ui.openPnl)} USDT", pnlColor(ui.openPnl))
+                HorizontalDivider(Modifier.padding(vertical = 5.dp), color = Line)
+                InlineStat("Açık Pozisyon:", ui.positions.size.toString())
+                InlineStat("Son İşlem:", ui.tradeCount.toString())
+                InlineStat("Gerçekleşen P/L:", "${fmt2(ui.realized)} USDT", if (ui.realized < 0) Down else White)
+                InlineStat("Açık P/L:", "${signed(ui.openPnl)} USDT", if (ui.openPnl < 0) Down else Up)
             }
         }
-    }
-    item { SectionTitle("AÇIK POZİSYONLAR (${ui.positions.size})", R.drawable.ic_target) }
-    item {
-        GlowCard(padding = 8.dp) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)) {
-                listOf("COIN" to 1.25f, "ADET" to 0.9f, "ALIŞ" to 0.95f, "ANLIK" to 0.95f, "DEĞER" to 0.9f, "P/L" to 1.05f).forEach { (t, w) ->
-                    Text(t, color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(w),
+
+        SectionTitle("AÇIK POZİSYONLAR (${ui.positions.size})", R.drawable.ic_target)
+        GlowCard(padding = 0.dp) {
+            Row(Modifier.fillMaxWidth().background(Color(0xFF0C1C33)).padding(horizontal = 8.dp, vertical = 7.dp)) {
+                listOf("COIN" to 1.3f, "ADET" to 0.9f, "ALIŞ FİYATI" to 1f, "ANLIK FİYAT" to 1f, "DEĞER (USDT)" to 1f, "P/L" to 1.05f).forEach { (t, w) ->
+                    Text(t, color = Muted, fontSize = 8.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(w), maxLines = 1,
                         textAlign = if (t == "COIN") TextAlign.Start else TextAlign.Center)
                 }
             }
             HorizontalDivider(color = Line)
-            if (ui.positions.isEmpty()) {
-                Text("Henüz açık sanal pozisyon yok. Motor yalnızca strateji konseyi onay verince alım yapar.",
-                    color = Muted, fontSize = 11.sp, modifier = Modifier.padding(10.dp))
-            }
-            ui.positions.forEach { p ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1.25f), verticalAlignment = Alignment.CenterVertically) {
-                        CoinBadge(p.symbol, 26.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text(p.symbol, color = White, fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Cell(qty(p.qty), 0.9f)
-                    Cell(price(p.entry), 0.95f)
-                    Cell(price(p.current), 0.95f, if (p.current >= p.entry) Up else Down)
-                    Cell(fmt2(p.value), 0.9f, White, FontWeight.Bold)
-                    Box(Modifier.weight(1.05f), contentAlignment = Alignment.Center) { PnlChip(p.pnl, p.pnlPct) }
+            Box(Modifier.fillMaxWidth().height(POS_ROW * VISIBLE_POSITIONS + 6.dp)) {
+                if (ui.positions.isEmpty()) {
+                    Text("Henüz açık sanal pozisyon yok. Motor yalnızca strateji konseyi onay verince alım yapar.",
+                        color = Muted, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
                 }
-                HorizontalDivider(color = Line.copy(alpha = 0.6f))
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(ui.positions) { p ->
+                        Row(Modifier.fillMaxWidth().height(POS_ROW).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.weight(1.3f), verticalAlignment = Alignment.CenterVertically) {
+                                CoinBadge(p.symbol, 22.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(p.symbol, color = White, fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Cell(qty(p.qty), 0.9f)
+                            Cell(price(p.entry), 1f)
+                            Cell(price(p.current), 1f, Up)
+                            Cell(fmt2(p.value), 1f, White, FontWeight.Bold)
+                            Box(Modifier.weight(1.05f), contentAlignment = Alignment.CenterEnd) { PnlChip(p.pnl, p.pnlPct) }
+                        }
+                        HorizontalDivider(color = Line.copy(alpha = 0.5f))
+                    }
+                }
             }
-            Spacer(Modifier.height(8.dp))
-            TotalBar("Açık Pozisyon Toplam Değeri", "${fmt2(ui.positionsValue)} USDT", R.drawable.ic_coins)
+            Box(Modifier.padding(6.dp)) {
+                TotalBar("Açık Pozisyon Toplam Değeri", "${fmt2(ui.positionsValue)} USDT", R.drawable.ic_coins)
+            }
+        }
+
+        SectionTitle("SON İŞLEMLER (${ui.trades.size})", R.drawable.ic_history)
+        // Takes the remaining height so "Alım Toplamı" sits just above the bottom navigation.
+        GlowCard(Modifier.weight(1f).fillMaxWidth(), padding = 0.dp) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (ui.trades.isEmpty()) Text("Henüz işlem gerçekleşmedi.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(ui.trades) { t ->
+                        Row(Modifier.fillMaxWidth().height(TRADE_ROW).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            SideChip(t.side)
+                            Spacer(Modifier.width(10.dp))
+                            Text(t.symbol, color = White, fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text(qty(t.qty), color = White, fontSize = 12.sp, fontWeight = FontWeight.Black,
+                                modifier = Modifier.width(64.dp), textAlign = TextAlign.End, maxLines = 1)
+                            Text("@ ${price(t.price)} USDT", color = White.copy(alpha = 0.85f), fontSize = 11.sp,
+                                modifier = Modifier.weight(1.6f).padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(clock(t.ts), color = Muted, fontSize = 10.sp, modifier = Modifier.width(54.dp), textAlign = TextAlign.End)
+                        }
+                        HorizontalDivider(color = Line.copy(alpha = 0.5f))
+                    }
+                }
+            }
+            Box(Modifier.padding(6.dp)) {
+                val bought = ui.trades.filter { it.side == "BUY" }.sumOf { it.qty * it.price }
+                TotalBar("Alım Toplamı", "${fmt2(bought)} USDT", R.drawable.ic_sigma)
+            }
         }
     }
-    item { SectionTitle("SON İŞLEMLER (${ui.trades.size})", R.drawable.ic_history) }
-    item {
-        GlowCard(padding = 8.dp) {
-            if (ui.trades.isEmpty()) Text("Henüz işlem gerçekleşmedi.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(10.dp))
-            ui.trades.take(12).forEach { t ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SideChip(t.side)
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(t.symbol, color = White, fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1)
-                        if (t.side == "SELL") Text("${exitTr(t.reason)} · ${signed(t.pnl)} USDT", color = pnlColor(t.pnl), fontSize = 9.sp, maxLines = 1)
-                    }
-                    Text(qty(t.qty), color = White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(62.dp), textAlign = TextAlign.End)
-                    Text("@ ${price(t.price)}", color = Muted, fontSize = 10.sp, modifier = Modifier.width(92.dp), textAlign = TextAlign.End, maxLines = 1)
-                    Text(clock(t.ts), color = Muted, fontSize = 10.sp, modifier = Modifier.width(58.dp), textAlign = TextAlign.End)
-                }
-                HorizontalDivider(color = Line.copy(alpha = 0.6f))
-            }
-            Spacer(Modifier.height(8.dp))
-            val bought = ui.trades.filter { it.side == "BUY" }.sumOf { it.qty * it.price }
-            TotalBar("Alım Toplamı (son 50 işlem)", "${fmt2(bought)} USDT", R.drawable.ic_coins)
+}
+
+@Composable
+private fun InlineStat(label: String, value: String, color: Color = White) {
+    Row(Modifier.padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = White.copy(alpha = 0.85f), fontSize = 10.sp, maxLines = 1)
+        Spacer(Modifier.width(4.dp))
+        Text(value, color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+/** Faint candlesticks behind the cash card, as in the approved mockup. */
+@Composable
+private fun CandleDecoration(modifier: Modifier) {
+    val candles = remember { listOf(0.30f to true, 0.36f to false, 0.42f to true, 0.40f to true, 0.52f to false,
+        0.55f to true, 0.62f to true, 0.70f to true, 0.66f to false, 0.80f to true) }
+    Canvas(modifier) {
+        val step = size.width / candles.size
+        candles.forEachIndexed { i, (level, up) ->
+            val color = (if (up) Up else Down).copy(alpha = 0.35f)
+            val x = step * i + step / 2
+            val top = size.height * (1 - level)
+            val bodyH = size.height * 0.14f
+            drawLine(color, Offset(x, top - bodyH * 0.4f), Offset(x, top + bodyH * 1.4f), 1.5f)
+            drawRect(color, Offset(x - step * 0.28f, top), androidx.compose.ui.geometry.Size(step * 0.56f, bodyH))
         }
     }
-    if (ui.lastError.isNotBlank()) item { Text("SON HATA: ${ui.lastError}", color = Warn, fontSize = 10.sp) }
 }
 
 @Composable
