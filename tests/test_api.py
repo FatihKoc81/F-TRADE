@@ -11,7 +11,7 @@ def test_health_is_paper_only():
     assert response.json()["mode"] == "paper-only"
     assert response.json()["live_trading_enabled"] is False
     # The Android app compares this with the minimum server version it needs.
-    assert response.json()["version"] == "1.6.1"
+    assert response.json()["version"] == "1.7.0"
 
 
 def test_root_disables_live_trading():
@@ -96,3 +96,11 @@ def test_system_update_reports_pull_failure(monkeypatch):
     response = client.post("/system/update")
     assert response.status_code == 502
     assert "conflict" in response.json()["detail"]
+
+
+def test_dex_endpoints_paper_only():
+    body = client.get("/dex/status").json()
+    assert body["mode"] == "paper-only" and body["rules"]["wallet"].startswith("yok")
+    assert body["kill_at_usdt"] == body["start_usdt"] / 2
+    assert client.post("/dex/stop").json()["status"] == "stopped"
+    assert client.get("/market/spreads").status_code == 200

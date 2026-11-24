@@ -63,6 +63,22 @@ Every 60 seconds the engine (`app/paper.py`, brain in `app/brain.py`):
   (backtest-inclusive) record recovers; runs the optimizer.
 All agents are deterministic rules plus learned statistics; no language model takes trading decisions.
 
+### Safety rules added in v1.7.0
+- Every near-miss is logged with a reason ("REDDEDİLDİ · …"); the app shows the log terminal-style.
+- Before a buy the Risk Müdürü walks the Binance order book (`/api/v3/depth`); estimated slippage above
+  0.5% rejects the trade, otherwise the estimate is used as the fill price.
+- Borsa radarı: BTC on Binance, Bybit and Coinbase (`/market/spreads`). The Coinbase premium nudges the
+  entry threshold; cross-exchange arbitrage is not traded (spreads are below fees).
+- Kill switch: equity at 50% of the 1,000 USDT start disables the engine.
+
+### DEX radarı (paper only, `app/dex.py`)
+Scans new Solana tokens from DexScreener (boosts + profiles), filters by liquidity ≥ $30k, age 10 min–24 h,
+1h volume ≥ $50k, 5m buy pressure, price-change window and FDV, then requires a RugCheck pass (no mint or
+freeze authority, LP ≥ 80% locked, no danger risks). Size ≤ 10% of the DEX wallet and ≤ 2% of the pool,
+estimated price impact ≤ 2%. Exits: −15% stop, +40% target, trailing 12% after +20%, liquidity halving,
+6 h. Separate virtual 1,000 USDT wallet; at 500 USDT it closes everything and cancels itself.
+No wallet, private key or on-chain transaction exists. Endpoints: `/dex/status`, `POST /dex/start|stop|reset`.
+
 ### Self-improvement
 - **Live learner:** every closed trade's net R multiple is credited to the strategies that voted for it.
   Weights = exp(1.2 × shrunk expectancy), bounded 0.25–2.5; 8 pseudo-trades at 0R stop early luck from

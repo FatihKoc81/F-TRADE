@@ -112,6 +112,8 @@ private class UiState {
     var managers by mutableStateOf<List<AgentView>>(emptyList())
     var bots by mutableStateOf<List<BotView>>(emptyList())
     var decisions by mutableStateOf<List<DecisionView>>(emptyList())
+    var spreads by mutableStateOf<JSONObject?>(null)
+    var dex by mutableStateOf<JSONObject?>(null)
     var candidates by mutableStateOf<List<String>>(emptyList())
     var diagnostics by mutableStateOf<List<String>>(emptyList())
     var equityCurve by mutableStateOf<List<Double>>(emptyList())
@@ -168,7 +170,7 @@ private fun JSONObject.optDoubleOrNull(key: String): Double? =
     if (isNull(key) || !has(key)) null else optDouble(key).takeUnless { it.isNaN() }
 
 private const val BINANCE = "https://api.binance.com"
-private const val REQUIRED_SERVER = "1.6.1"
+private const val REQUIRED_SERVER = "1.7.0"
 private val STABLE_BASES = setOf("USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE", "USDS", "EUR",
     "AEUR", "EURI", "XUSD", "USD1", "BFUSD", "PAXG")
 
@@ -326,6 +328,10 @@ private suspend fun refresh(ui: UiState) {
 
     if (ui.online) runCatching { api("/paper/equity") }.getOrNull()?.let { eq ->
         ui.equityCurve = eq.optJSONArray("points").mapObjects { it.optDouble("equity") }
+    }
+    if (ui.online) {
+        ui.spreads = runCatching { api("/market/spreads") }.getOrNull()
+        ui.dex = runCatching { api("/dex/status") }.getOrNull()
     }
 
     val serverCoins = if (ui.online) runCatching {
@@ -533,7 +539,7 @@ private fun FTradeScreen() {
                     }
                     when (tab) {
                         1 -> analysisTab(ui) { action("/learning/optimize") }
-                        2 -> marketTab(ui)
+                        2 -> marketTab(ui) { path -> action(path) }
                         else -> summaryTab(ui, onStart, onStop) { confirmReset = true }
                     }
                 }
@@ -1029,6 +1035,157 @@ private fun androidx.compose.foundation.lazy.LazyListScope.summaryTab(ui: UiStat
     }
 }
 
+private val Mono = androidx.compose.ui.text.font.FontFamily.Monospace
+
+private fun actionTag(action: String) = when (action) {
+    "BUY" -> "GİR" to Up
+    "SELL" -> "ÇIK" to NeonSoft
+    "SKIP" -> "ATLA" to Muted
+    "VETO" -> "VETO" to Warn
+    "HALT" -> "DUR" to Warn
+    "KILL" -> "İPTAL" to Down
+    else -> action to Muted
+}
+
+@Composable
+private fun TerminalLog(rows: List<DecisionView>) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF03070D))
+            .border(1.dp, Line, RoundedCornerShape(12.dp)).padding(10.dp)
+    ) {
+        if (rows.isEmpty()) Text("$ bekleniyor… motor çalışınca her karar nedeniyle buraya yazılır", color = Muted, fontSize = 10.sp, fontFamily = Mono)
+        rows.forEach { d ->
+            val (tag, color) = actionTag(d.action)
+            Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
+                Text(clock(d.ts).take(5), color = Muted, fontSize = 10.sp, fontFamily = Mono, modifier = Modifier.width(42.dp))
+                Box(Modifier.width(48.dp).clip(RoundedCornerShape(4.dp)).background(color.copy(alpha = 0.15f))
+                    .border(1.dp, color.copy(alpha = 0.5f), RoundedCornerShape(4.dp)).padding(vertical = 1.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text(tag, color = color, fontSize = 9.sp, fontFamily = Mono, fontWeight = FontWeight.Black, lineHeight = 11.sp)
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("${if (d.symbol == "-") "" else "$" + d.symbol + "  "}${d.by}", color = White, fontSize = 10.sp,
+                        fontFamily = Mono, fontWeight = FontWeight.Bold, lineHeight = 12.sp)
+                    Text("reason: " + d.reason, color = Muted, fontSize = 9.sp, fontFamily = Mono, lineHeight = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpreadRadar(spreads: JSONObject?) {
+    GlowCard(padding = 10.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("BORSA RADARI  ·  BTC", color = White, fontSize = 13.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+            Text("Binance / Bybit / Coinbase", color = Muted, fontSize = 9.sp)
+        }
+        Spacer(Modifier.height(6.dp))
+        if (spreads == null || spreads.optDoubleOrNull("binance") == null) {
+            Text("Sunucu v1.7.0 ve motor çalışınca görünür.", color = Muted, fontSize = 10.sp)
+        } else {
+            listOf(Triple("Binance", spreads.optDoubleOrNull("binance"), null as Double?),
+                   Triple("Bybit", spreads.optDoubleOrNull("bybit"), spreads.optDoubleOrNull("bybit_pct")),
+                   Triple("Coinbase", spreads.optDoubleOrNull("coinbase"), spreads.optDoubleOrNull("coinbase_premium_pct"))
+            ).forEach { (name, value, pct) ->
+                Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, color = NeonSoft, fontSize = 11.sp, fontFamily = Mono, fontWeight = FontWeight.Bold, modifier = Modifier.width(80.dp))
+                    Text(value?.let { "$" + fmt2(it) } ?: "—", color = White, fontSize = 11.sp, fontFamily = Mono, modifier = Modifier.weight(1f))
+                    Text(pct?.let { (if (it >= 0) "+" else "") + String.format(Locale.US, "%.3f", it) + "%" } ?: if (name == "Binance") "ref" else "—",
+                        color = pct?.let { pnlColor(it) } ?: Muted, fontSize = 11.sp, fontFamily = Mono)
+                }
+            }
+            val premium = spreads.optDoubleOrNull("coinbase_premium_pct")
+            Spacer(Modifier.height(4.dp))
+            Text(when {
+                premium == null -> "Coinbase primi hesaplanamadı"
+                premium >= 0.05 -> "Coinbase primi pozitif: ABD alıcıları istekli → Piyasa Müdürü eşiği gevşetti"
+                premium <= -0.10 -> "Coinbase primi negatif: ABD satış baskısı → eşik sıkılaştırıldı"
+                else -> "Fark komisyonun altında: arbitraj yok, yalnızca duygu sinyali olarak izleniyor"
+            }, color = Muted, fontSize = 9.sp, lineHeight = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun DexRadarCard(ui: UiState, onDex: (String) -> Unit) {
+    val d = ui.dex
+    GlowCard(padding = 10.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("DEX RADARI  ·  SOLANA  ·  SANAL", color = White, fontSize = 13.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+            val label = when { d == null -> "—"; d.optBoolean("cancelled") -> "İPTAL"; d.optBoolean("enabled") -> "ÇALIŞIYOR"; else -> "DURDU" }
+            Text("● $label", color = when (label) { "ÇALIŞIYOR" -> Up; "İPTAL" -> Down; else -> Muted }, fontSize = 11.sp, fontWeight = FontWeight.Black)
+        }
+        if (d == null) {
+            Text("Termux sunucusu v1.7.0 gerekiyor (ÖZET > GÜNCELLEME).", color = Warn, fontSize = 10.sp)
+            return@GlowCard
+        }
+        Spacer(Modifier.height(6.dp))
+        val equity = d.optDouble("equity_usdt"); val pnl = d.optDouble("pnl_usdt")
+        Row {
+            Column(Modifier.weight(1f)) {
+                Text("DEX CÜZDANI", color = Muted, fontSize = 9.sp)
+                Text("${fmt2(equity)} USDT", color = White, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                Text("${signed(pnl)} USDT (${signed(d.optDouble("pnl_pct"))}%)", color = pnlColor(pnl), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text("${d.optInt("wins")} kazanç · ${d.optInt("losses")} kayıp", color = White, fontSize = 10.sp)
+                Text("İptal sınırı: ${fmt2(d.optDouble("kill_at_usdt"))} USDT", color = Warn, fontSize = 10.sp)
+                Text("Cüzdan yok · çekim 0 · kayma ≤%2", color = Muted, fontSize = 9.sp)
+            }
+        }
+        if (d.optBoolean("cancelled")) {
+            Spacer(Modifier.height(6.dp))
+            Text(d.optString("cancel_reason"), color = Down, fontSize = 10.sp, lineHeight = 13.sp)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            when {
+                d.optBoolean("cancelled") -> OutlinedButton(onClick = { onDex("/dex/reset") }, enabled = !ui.busy,
+                    modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                    Text("YENİ 1.000 USDT İLE YENİDEN KUR", color = Warn, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                }
+                d.optBoolean("enabled") -> OutlinedButton(onClick = { onDex("/dex/stop") }, enabled = !ui.busy,
+                    modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                    Text("DEX RADARINI DURDUR", color = White, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                }
+                else -> Button(onClick = { onDex("/dex/start") }, enabled = !ui.busy && ui.online,
+                    modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = White)) {
+                    Text("DEX RADARINI BAŞLAT", fontSize = 11.sp, fontWeight = FontWeight.Black)
+                }
+            }
+        }
+        val positions = d.optJSONArray("positions").mapObjects { it }
+        if (positions.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text("AÇIK DEX POZİSYONLARI", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            positions.forEach { p ->
+                Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("$" + p.optString("symbol"), color = White, fontSize = 11.sp, fontFamily = Mono, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("${fmt2(p.optDouble("value"))} USDT", color = White, fontSize = 10.sp, fontFamily = Mono)
+                    Spacer(Modifier.width(8.dp))
+                    PnlChip(p.optDouble("pnl"), p.optDouble("pnl_pct"))
+                }
+            }
+        }
+        val candidates = d.optJSONArray("candidates").mapObjects { it }
+        Spacer(Modifier.height(8.dp))
+        Text("TARAYICI · KONTROL · BOYUT · İŞLEM", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        if (candidates.isEmpty()) Text("Filtreleri geçen token yok (likidite, yaş, hacim, alım baskısı).", color = Muted, fontSize = 10.sp)
+        candidates.take(6).forEach { c ->
+            Column(Modifier.padding(vertical = 3.dp)) {
+                Text("$" + c.optString("symbol") + "  ·  " + c.optString("verdict", "inceleniyor"), color =
+                    if (c.optString("verdict") == "ALINDI") Up else if (c.optString("verdict").startsWith("REDDEDİLDİ")) Warn else White,
+                    fontSize = 10.sp, fontFamily = Mono, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(c.optString("why"), color = Muted, fontSize = 9.sp, fontFamily = Mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (d.optString("last_error").let { it.isNotBlank() && it != "null" }) Text("Son hata: " + d.optString("last_error"), color = Warn, fontSize = 9.sp, maxLines = 2)
+    }
+}
+
 @Composable
 private fun StateTag(state: String) {
     Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Up.copy(alpha = 0.12f))
@@ -1141,22 +1298,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.analysisTab(ui: UiSta
             }
         }
     }
-    item { SectionTitle("KARAR GÜNLÜĞÜ", R.drawable.ic_history) }
-    item {
-        GlowCard(padding = 10.dp) {
-            if (ui.decisions.isEmpty()) Text("Henüz karar yok. Motor çalışınca müdürlerin kararları burada görünür.", color = Muted, fontSize = 10.sp)
-            ui.decisions.take(20).forEach { d ->
-                Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
-                    Text(clock(d.ts), color = Muted, fontSize = 9.sp, modifier = Modifier.width(52.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("${d.by} · ${d.action} ${d.symbol}", fontSize = 10.sp, fontWeight = FontWeight.Black,
-                            color = when (d.action) { "BUY" -> Up; "SELL" -> NeonSoft; else -> Warn })
-                        Text(d.reason, color = Muted, fontSize = 9.sp, lineHeight = 12.sp)
-                    }
-                }
-            }
-        }
-    }
+    item { SectionTitle("KARAR GÜNLÜĞÜ  ·  tail -f desk.log", R.drawable.ic_history) }
+    item { TerminalLog(ui.decisions.take(25)) }
     item {
         GlowCard {
             Text("EN YÜKSEK PUANLI PARİTELER", color = White, fontSize = 12.sp, fontWeight = FontWeight.Black)
@@ -1168,7 +1311,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.analysisTab(ui: UiSta
 }
 
 // ------------------------------------------------------------------ PİYASA
-private fun androidx.compose.foundation.lazy.LazyListScope.marketTab(ui: UiState) {
+private fun androidx.compose.foundation.lazy.LazyListScope.marketTab(ui: UiState, onDex: (String) -> Unit) {
+    item { SpreadRadar(ui.spreads) }
+    item { DexRadarCard(ui, onDex) }
     item { SectionTitle("PİYASA  ·  EN HACİMLİ ${ui.coins.size}", R.drawable.ic_nav_market) }
     item { Text("BINANCE SPOT · 24 SAATLİK USDT HACMİNE GÖRE · OTOMATİK YENİLENİR", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
     if (ui.coins.isEmpty()) item {

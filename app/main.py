@@ -22,7 +22,7 @@ async def lifespan(app: FastAPI):
         pass
 
 
-app = FastAPI(title="F-TRADE", version="1.6.1",
+app = FastAPI(title="F-TRADE", version="1.7.0",
               description="Research and paper trading only. Live orders disabled.",
               lifespan=lifespan)
 
@@ -196,6 +196,43 @@ async def agents_status():
                          "(raised in weak markets), the Risk Müdürü approves size/exposure and "
                          "the pair is in an uptrend; max 5 open positions"
     }
+
+
+@app.get("/market/spreads")
+async def market_spreads():
+    return {"source": "Binance / Bybit / Coinbase public tickers", **(engine.spreads or {})}
+
+
+@app.get("/dex/status")
+async def dex_status():
+    return engine.dex.status()
+
+
+@app.post("/dex/start")
+async def dex_start():
+    state = engine.dex.store.state()
+    if state["cancelled"]:
+        raise HTTPException(status_code=409, detail="DEX radarı iptal edildi: " + (state["cancel_reason"] or ""))
+    engine.dex.store.update(enabled=1)
+    try:
+        await engine.dex.cycle()
+    except Exception as exc:
+        engine.dex.store.update(last_error=str(exc)[:300])
+    return {"status": "started", "dex": engine.dex.status()}
+
+
+@app.post("/dex/stop")
+async def dex_stop():
+    engine.dex.store.update(enabled=0)
+    return {"status": "stopped", "dex": engine.dex.status()}
+
+
+@app.post("/dex/reset")
+async def dex_reset():
+    """Owner-only re-arm after a cancellation: fresh 1,000 USDT virtual DEX wallet, stopped."""
+    async with engine.dex.lock:
+        engine.dex.store.reset()
+    return {"status": "reset", "dex": engine.dex.status()}
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import httpx
 
 from app import brain
+from app.dex import DexRadar
 from app.brain import FEE_RATE, SLIPPAGE, STRATEGIES
 
 # Fallback pairs are used only if Binance's 24h ranking endpoint is unavailable.
@@ -33,6 +34,8 @@ MAX_EXPOSURE = 0.85           # Risk Müdürü: at most 85% of equity invested
 MAX_PUMP_24H = 30.0           # Risk Müdürü: do not chase coins up more than 30% in 24h
 SUSPEND_MIN_TRADES = 10       # Performans Müdürü: bots need evidence before suspension
 SUSPEND_WEIGHT = 0.35         # ... and are benched below this weight until they recover
+MAX_CEX_SLIPPAGE = 0.005      # Risk Müdürü: order-book fill must cost less than 0.5%
+KILL_FRACTION = 0.5           # hard stop: equity at half of the start disables the engine
 OPTIMIZER_SYMBOLS = 20
 SCAN_INTERVAL = 60
 DB_PATH = os.getenv("PAPER_DB_PATH", "ftrade_paper.sqlite3")
@@ -352,8 +355,34 @@ class PaperEngine:
         self.changes_24h = {}
         self.breadth = None
         self.mood = "neutral"
-        self.decisions = deque(maxlen=60)
+        self.decisions = deque(maxlen=80)
+        self.spreads = {}
+        self._skip_seen = deque(maxlen=400)
         self.last_votes = {}
+        self.dex = DexRadar(self.store.path, self.decide)
+
+    def _log_skips(self, analyses, now):
+        """Every near-miss gets a logged reason (once per candle), not just the trades."""
+        near = []
+        for symbol, a in analyses.items():
+            reason = a.get("reason", "")
+            if a.get("signal") == "BUY" or not a.get("strategies"):
+                continue
+            if reason.startswith(("solo:", "weak:")) and a["score"] >= 0.7 * a["threshold"] or reason == "fee_filter":
+                near.append((a["score"], symbol, a))
+        for _, symbol, a in sorted(near, reverse=True)[:3]:
+            key = (symbol, a.get("close_time"))
+            if key in self._skip_seen:
+                continue
+            self._skip_seen.append(key)
+            reason = a["reason"]
+            if reason.startswith("solo:"):
+                text = f"tek bot ({reason[5:]}) puan {a['score']:.2f}; tek başına {a['threshold'] * brain.SOLO_FACTOR:.2f} gerekir"
+            elif reason.startswith("weak:"):
+                text = f"puan {a['score']:.2f} < eşik {a['threshold']:.2f} ({reason[5:]})"
+            else:
+                text = "hedef komisyon ve kaymayı karşılamıyor"
+            self.decide("STRATEJİ MÜDÜRÜ", "SKIP", symbol, "REDDEDİLDİ · " + text, now)
 
     def decide(self, by, action, symbol, reason, now=None):
         """Karar günlüğü: every manager decision is recorded with its reason."""
@@ -373,6 +402,42 @@ class PaperEngine:
         return [[int(x[0]), float(x[1]), float(x[2]), float(x[3]),
                  float(x[4]), float(x[5]), int(x[6])] for x in rows]
 
+    async def fetch_spreads(self, client, binance_btc=None):
+        """Borsa radarı: BTC on Binance, Bybit and Coinbase; the Coinbase premium is a sentiment signal."""
+        async def get(url, params, pick):
+            try:
+                response = await client.get(url, params=params, timeout=8)
+                response.raise_for_status()
+                return float(pick(response.json()))
+            except Exception:
+                return None
+        binance, bybit, coinbase = await asyncio.gather(
+            get(f"{BINANCE}/api/v3/ticker/price", {"symbol": "BTCUSDT"}, lambda j: j["price"]),
+            get("https://api.bybit.com/v5/market/tickers", {"category": "spot", "symbol": "BTCUSDT"},
+                lambda j: j["result"]["list"][0]["lastPrice"]),
+            get("https://api.exchange.coinbase.com/products/BTC-USD/ticker", None, lambda j: j["price"]))
+        binance = binance or binance_btc
+        self.spreads = {
+            "binance": binance, "bybit": bybit, "coinbase": coinbase, "ts": time.time(),
+            "bybit_pct": (bybit / binance - 1) * 100 if bybit and binance else None,
+            "coinbase_premium_pct": (coinbase / binance - 1) * 100 if coinbase and binance else None,
+        }
+
+    async def fetch_books(self, symbols):
+        books = {}
+        async with httpx.AsyncClient(timeout=10) as client:
+            async def one(symbol):
+                try:
+                    response = await client.get(f"{BINANCE}/api/v3/depth", params={"symbol": symbol, "limit": 50})
+                    response.raise_for_status()
+                    data = response.json()
+                    books[symbol] = {"bids": [[float(p), float(q)] for p, q in data.get("bids", [])],
+                                     "asks": [[float(p), float(q)] for p, q in data.get("asks", [])]}
+                except Exception:
+                    pass
+            await asyncio.gather(*(one(s) for s in symbols))
+        return books
+
     async def fetch_market(self):
         failures = []
         async with httpx.AsyncClient(timeout=25) as client:
@@ -391,6 +456,10 @@ class PaperEngine:
             fetched = await asyncio.gather(
                 *(self.candles_limited(client, s, semaphore) for s in symbols),
                 return_exceptions=True)
+            try:
+                await self.fetch_spreads(client)
+            except Exception as exc:
+                failures.append(f"spreads: {str(exc)[:80]}")
         market = {}
         for symbol, rows in zip(symbols, fetched):
             if isinstance(rows, Exception):
@@ -406,11 +475,15 @@ class PaperEngine:
                 market, failures = await self.fetch_market()
             if not market:
                 raise RuntimeError("Binance mum verisi alınamadı: " + "; ".join(failures))
-            self._process(market, failures, now or time.time())
+            prepared = self._analyze(market)
+            held = {p["symbol"] for p in self.store.positions()}
+            top = [s for s, a in sorted(prepared[1].items(), key=lambda kv: kv[1].get("score", 0), reverse=True)
+                   if a.get("signal") == "BUY" and s not in held][:8]
+            books = await self.fetch_books(top) if top else {}
+            self._process(market, failures, now or time.time(), books=books, prepared=prepared)
 
-    def _process(self, market, failures, now):
-        store = self.store
-        weights, params = store.weights(), store.params()
+    def _analyze(self, market):
+        weights, params = self.store.weights(), self.store.params()
         # Piyasa Müdürü: BTC regime + market breadth (share of pairs above their EMA50).
         self.regime = brain.market_regime(market.get("BTCUSDT"))
         feats = {s: brain.features(rows) for s, rows in market.items()}
@@ -424,10 +497,23 @@ class PaperEngine:
             self.mood, boost = "strong", -0.05
         else:
             self.mood, boost = "neutral", 0.0
+        premium = (self.spreads or {}).get("coinbase_premium_pct")
+        if premium is not None:
+            if premium >= 0.05:
+                boost -= 0.05      # US spot buyers paying up: supportive
+            elif premium <= -0.10:
+                boost += 0.10      # US selling pressure: be stricter
         # Strateji Müdürü: every bot votes, weighted by its learned performance.
         analyses = {s: brain.evaluate(rows, weights, params, self.regime, f=feats[s],
                                       threshold_boost=boost)
                     for s, rows in market.items()}
+        return feats, analyses
+
+    def _process(self, market, failures, now, books=None, prepared=None):
+        store = self.store
+        params = store.params()
+        feats, analyses = prepared or self._analyze(market)
+        self._log_skips(analyses, now)
         self.last_votes = {name: sum(1 for a in analyses.values() if name in a.get("strategies", {}))
                            for name in STRATEGIES}
         self.last_analysis = analyses
@@ -488,6 +574,14 @@ class PaperEngine:
             halted_until, halt_reason = now + DRAWDOWN_COOLDOWN, "drawdown"
             self.decide("RİSK MÜDÜRÜ", "HALT", "-", f"%{drawdown*100:.1f} düşüş: 6 saat yeni alım yok", now)
         halted = bool(halted_until) or daily_loss >= MAX_DAILY_LOSS
+        if equity <= START_BALANCE * KILL_FRACTION:
+            # Owner rule: losing half of the money stops and cancels the engine.
+            if state["enabled"]:
+                self.decide("RİSK MÜDÜRÜ", "KILL", "-", f"Varlık {equity:.2f} USDT: başlangıcın yarısı kaybedildi, motor iptal edildi", now)
+            store.update_state(enabled=0)
+            halted, halt_reason = True, "kill_switch"
+        if halt_reason != "kill_switch" and state["halt_reason"] == "kill_switch" and not state["enabled"]:
+            halted, halt_reason = True, "kill_switch"
         if daily_loss >= MAX_DAILY_LOSS and not halted_until:
             halt_reason = "daily_loss"
         elif not halted_until:
@@ -518,7 +612,17 @@ class PaperEngine:
                 confidence = min(1.5, a["score"] / max(a["threshold"], 0.1))
                 regime_mult = 0.5 if self.regime == "risk_off" else 1.0
                 risk_budget = equity * RISK_FRACTION * risk_mult * regime_mult * confidence
-                execution = price * (1 + SLIPPAGE)
+                slip = SLIPPAGE
+                book = (books or {}).get(symbol)
+                if book is not None:
+                    planned = min(equity * MAX_ALLOC_FRACTION, cash)
+                    est = estimate_book_slippage(book, planned)
+                    if est is None or est > MAX_CEX_SLIPPAGE:
+                        self.decide("RİSK MÜDÜRÜ", "SKIP", symbol,
+                                    f"REDDEDİLDİ · tahmini kayma %{(est or 1)*100:.2f}, sınır %{MAX_CEX_SLIPPAGE*100:.1f}", now)
+                        continue
+                    slip = max(SLIPPAGE, est)
+                execution = price * (1 + slip)
                 qty = min(risk_budget / stop_distance,
                           equity * MAX_ALLOC_FRACTION / execution,
                           (equity * MAX_EXPOSURE - invested) / execution,
@@ -689,6 +793,25 @@ class PaperEngine:
         }
 
 
+def estimate_book_slippage(book, notional):
+    """Cost of buying `notional` USDT by walking the asks, versus the mid price."""
+    bids, asks = book.get("bids") or [], book.get("asks") or []
+    if not bids or not asks or notional <= 0:
+        return None
+    mid = (bids[0][0] + asks[0][0]) / 2
+    remaining, cost, qty = notional, 0.0, 0.0
+    for price, size in asks:
+        take = min(remaining, price * size)
+        cost += take
+        qty += take / price
+        remaining -= take
+        if remaining <= 1e-9:
+            break
+    if remaining > 1e-9 or qty <= 0:
+        return None     # book too thin to fill
+    return (cost / qty) / mid - 1
+
+
 # Back-compat helpers used by tests and older imports.
 def ema(values, period):
     series = brain.ema_series(values, period)
@@ -710,6 +833,12 @@ engine = PaperEngine()
 
 async def auto_loop():
     while True:
+        dex_state = engine.dex.store.state()
+        if dex_state["enabled"] and not dex_state["cancelled"]:
+            try:
+                await engine.dex.cycle()
+            except Exception as exc:
+                engine.dex.store.update(last_error=str(exc)[:300])
         if engine.store.state()["enabled"]:
             try:
                 await engine.cycle()
