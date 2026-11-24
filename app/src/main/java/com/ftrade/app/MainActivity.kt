@@ -379,6 +379,11 @@ private fun exitTr(reason: String) = when (reason) {
 fun FTradeApp() {
     var splash by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) { delay(1400); splash = false }
+    // The terminal is a fixed dashboard: keep text at design size even when the phone's
+    // font-size setting is enlarged, otherwise values get cut off.
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+            androidx.compose.ui.unit.Density(density.density, fontScale = 1f)) {
     MaterialTheme(colorScheme = darkColorScheme(primary = Neon, background = Bg, surface = Panel,
         onPrimary = White, onBackground = White, onSurface = White)) {
         Box(Modifier.fillMaxSize().background(Bg)) {
@@ -390,6 +395,7 @@ fun FTradeApp() {
                 }
             }
         }
+    }
     }
 }
 
@@ -719,7 +725,7 @@ private fun TotalBar(label: String, value: String, icon: Int) {
 }
 
 @Composable
-private fun CoinBadge(symbol: String, size: Dp = 30.dp) {
+private fun LetterBadge(symbol: String, size: Dp) {
     val palette = listOf(Color(0xFF2F6BFF), Color(0xFF11B5C8), Color(0xFF76B900), Color(0xFF7B5CFF),
                          Color(0xFFF0B90B), Color(0xFFE8418C), Color(0xFF00A3FF), Color(0xFFFF7A1A))
     val color = palette[abs(symbol.hashCode()) % palette.size]
@@ -727,6 +733,18 @@ private fun CoinBadge(symbol: String, size: Dp = 30.dp) {
         contentAlignment = Alignment.Center) {
         Text(symbol.take(1), color = Color.White, fontSize = (size.value * 0.45f).sp, fontWeight = FontWeight.Black)
     }
+}
+
+/** Coin logo from the public cryptocurrency-icons set; unknown coins fall back to a letter badge. */
+@Composable
+private fun CoinBadge(symbol: String, size: Dp = 30.dp) {
+    coil.compose.SubcomposeAsyncImage(
+        model = "https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/128/color/${symbol.lowercase()}.png",
+        contentDescription = symbol,
+        modifier = Modifier.size(size).clip(CircleShape),
+        loading = { LetterBadge(symbol, size) },
+        error = { LetterBadge(symbol, size) }
+    )
 }
 
 @Composable
@@ -796,9 +814,9 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         SectionTitle("PORTFÖY  ·  SANAL HESAP", R.drawable.ic_nav_portfolio)
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlowCard(Modifier.weight(1.45f).fillMaxHeight(), padding = 12.dp) {
+            GlowCard(Modifier.weight(1.35f).fillMaxHeight(), padding = 12.dp) {
                 Box {
-                    CandleDecoration(Modifier.matchParentSize().padding(start = 120.dp))
+                    CandleDecoration(Modifier.align(Alignment.CenterEnd).width(44.dp).height(84.dp))
                     Column {
                         Text("TOPLAM NAKİT (VARLIK)", color = White.copy(alpha = 0.85f), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(4.dp))
@@ -838,7 +856,7 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
                 }
             }
             HorizontalDivider(color = Line)
-            Box(Modifier.fillMaxWidth().height(POS_ROW * VISIBLE_POSITIONS + 6.dp)) {
+            Box(Modifier.fillMaxWidth().height(if (ui.positions.isEmpty()) 44.dp else POS_ROW * minOf(ui.positions.size, VISIBLE_POSITIONS) + 2.dp)) {
                 if (ui.positions.isEmpty()) {
                     Text("Henüz açık sanal pozisyon yok. Motor yalnızca strateji konseyi onay verince alım yapar.",
                         color = Muted, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
@@ -868,7 +886,7 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
 
         SectionTitle("SON İŞLEMLER (${ui.trades.size})", R.drawable.ic_history)
         // Takes the remaining height so "Alım Toplamı" sits just above the bottom navigation.
-        GlowCard(Modifier.weight(1f).fillMaxWidth(), padding = 0.dp) {
+        GlowCard(Modifier.weight(1f).fillMaxWidth().heightIn(min = TRADE_ROW * 3 + 52.dp), padding = 0.dp) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (ui.trades.isEmpty()) Text("Henüz işlem gerçekleşmedi.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
                 LazyColumn(Modifier.fillMaxSize()) {
