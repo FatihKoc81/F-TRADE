@@ -27,7 +27,7 @@ app = FastAPI(title="F-TRADE", version="1.5.0",
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "app": "F-TRADE", "mode": "paper-only",
+    return {"status": "ok", "app": "F-TRADE", "version": app.version, "mode": "paper-only",
             "live_trading_enabled": False}
 
 

@@ -117,6 +117,9 @@ private class UiState {
     var lastError by mutableStateOf("")
     var actionError by mutableStateOf("")
     var busy by mutableStateOf(false)
+    var serverOutdated by mutableStateOf(false)
+    var pricesLive by mutableStateOf(true)
+    var marketError by mutableStateOf("")
 
     val positionsValue get() = positions.sumOf { it.value }
     val openPnl get() = positions.sumOf { it.pnl }
@@ -157,17 +160,70 @@ private inline fun <T> JSONArray?.mapObjects(block: (JSONObject) -> T): List<T> 
 private fun JSONObject.optDoubleOrNull(key: String): Double? =
     if (isNull(key) || !has(key)) null else optDouble(key).takeUnless { it.isNaN() }
 
-private suspend fun refresh(ui: UiState) {
+private const val BINANCE = "https://api.binance.com"
+private const val REQUIRED_SERVER = "1.5.0"
+private val STABLE_BASES = setOf("USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE", "USDS", "EUR",
+    "AEUR", "EURI", "XUSD", "USD1", "BFUSD", "PAXG")
+
+private suspend fun getUrl(url: String): String = withContext(Dispatchers.IO) {
+    val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 15000; readTimeout = 30000; setRequestProperty("Accept", "application/json")
+    }
     try {
-        ui.online = api("/health").optString("status") == "ok"
-        val paper = api("/paper/status")
+        if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
+        connection.inputStream.bufferedReader().use { it.readText() }
+    } finally { connection.disconnect() }
+}
+
+/** Market list straight from Binance, used when the local server cannot provide it. */
+private suspend fun binanceTop(): List<CoinView> {
+    val rows = JSONArray(getUrl("$BINANCE/api/v3/ticker/24hr"))
+    return (0 until rows.length()).mapNotNull { i ->
+        val r = rows.getJSONObject(i)
+        val symbol = r.optString("symbol")
+        val base = symbol.removeSuffix("USDT")
+        val price = r.optString("lastPrice").toDoubleOrNull() ?: 0.0
+        val volume = r.optString("quoteVolume").toDoubleOrNull() ?: 0.0
+        if (!symbol.endsWith("USDT") || base in STABLE_BASES || price <= 0 || volume <= 0 ||
+            base.endsWith("UP") || base.endsWith("DOWN") || base.endsWith("BULL") || base.endsWith("BEAR")) null
+        else CoinView(base, price, volume, r.optString("priceChangePercent").toDoubleOrNull() ?: 0.0)
+    }.sortedByDescending { it.volume }.take(100)
+}
+
+private suspend fun binancePrices(symbols: List<String>): Map<String, Double> {
+    val query = URLEncoder.encode(JSONArray(symbols).toString(), "UTF-8")
+    val rows = JSONArray(getUrl("$BINANCE/api/v3/ticker/price?symbols=$query"))
+    return (0 until rows.length()).associate { i ->
+        val r = rows.getJSONObject(i)
+        r.optString("symbol") to (r.optString("price").toDoubleOrNull() ?: 0.0)
+    }
+}
+
+private fun versionAtLeast(version: String, required: String): Boolean {
+    val a = version.split(".").map { it.toIntOrNull() ?: 0 }
+    val b = required.split(".").map { it.toIntOrNull() ?: 0 }
+    for (i in 0 until maxOf(a.size, b.size)) {
+        val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }
+        if (x != y) return x > y
+    }
+    return true
+}
+
+/**
+ * Each section loads independently: one failing endpoint (for example an older Termux server
+ * without /learning/status) must not blank the whole app or mark it offline.
+ */
+private suspend fun refresh(ui: UiState) {
+    val health = runCatching { api("/health") }.getOrNull()
+    ui.online = health?.optString("status") == "ok"
+    val serverVersion = health?.optString("version").orEmpty()
+    ui.serverOutdated = ui.online && !versionAtLeast(serverVersion.ifBlank { "0" }, REQUIRED_SERVER)
+
+    val paper = if (ui.online) runCatching { api("/paper/status") }.getOrNull() else null
+    if (paper != null) {
         ui.autoEnabled = paper.optBoolean("auto_enabled")
         ui.cash = paper.optDouble("cash_usdt", START_BALANCE)
-        ui.realized = paper.optDouble("realized_pnl_usdt", 0.0)
         ui.fees = paper.optDouble("fees_paid_usdt", 0.0)
-        ui.winRate = paper.optDoubleOrNull("win_rate")
-        ui.closedTrades = paper.optInt("closed_trades")
-        ui.tradeCount = paper.optInt("trade_count")
         ui.halted = paper.optBoolean("halted")
         ui.haltReason = paper.optString("halt_reason").takeUnless { it == "null" } ?: ""
         ui.regime = paper.optString("regime").takeUnless { it.isBlank() || it == "null" } ?: "neutral"
@@ -175,18 +231,34 @@ private suspend fun refresh(ui: UiState) {
         ui.lastError = paper.optString("last_error").takeUnless { it == "null" } ?: ""
         val cycleTs = paper.optDouble("last_cycle", 0.0)
         ui.lastCycle = if (cycleTs > 0) clock(cycleTs) else "—"
+        ui.trades = paper.optJSONArray("recent_trades").mapObjects {
+            TradeView(it.optString("side"), it.optString("symbol").removeSuffix("USDT"),
+                it.optDouble("qty"), it.optDouble("price"), it.optDouble("pnl"),
+                it.optDouble("ts"), it.optString("reason"))
+        }
+        // Totals are computed from the trade list too, so older servers still show them.
+        val sells = ui.trades.filter { it.side == "SELL" }
+        ui.tradeCount = if (paper.has("trade_count")) paper.optInt("trade_count") else ui.trades.size
+        ui.closedTrades = if (paper.has("closed_trades")) paper.optInt("closed_trades") else sells.size
+        ui.realized = if (paper.has("realized_pnl_usdt")) paper.optDouble("realized_pnl_usdt") else sells.sumOf { it.pnl }
+        ui.winRate = paper.optDoubleOrNull("win_rate")
+            ?: if (sells.isNotEmpty()) sells.count { it.pnl > 0 }.toDouble() / sells.size else null
 
         val raw = paper.optJSONArray("positions").mapObjects {
             listOf(it.optString("symbol"), it.optDouble("qty"), it.optDouble("entry"),
                    it.optDouble("mark"), it.optString("strategies"))
         }
-        val live = try {
-            if (raw.isEmpty()) emptyMap() else {
-                val query = URLEncoder.encode(raw.joinToString(",") { it[0] as String }, "UTF-8")
+        val symbols = raw.map { it[0] as String }
+        var live: Map<String, Double> = emptyMap()
+        if (symbols.isNotEmpty()) {
+            live = runCatching {
+                val query = URLEncoder.encode(symbols.joinToString(","), "UTF-8")
                 api("/market/prices?symbols=$query").optJSONArray("items")
                     .mapObjects { it.optString("symbol") to it.optDouble("price") }.toMap()
-            }
-        } catch (_: Exception) { emptyMap() }
+            }.getOrDefault(emptyMap())
+            if (live.isEmpty()) live = runCatching { binancePrices(symbols) }.getOrDefault(emptyMap())
+        }
+        ui.pricesLive = symbols.isEmpty() || live.isNotEmpty()
         ui.positions = raw.map { r ->
             val symbol = r[0] as String
             val qty = r[1] as Double
@@ -198,13 +270,9 @@ private suspend fun refresh(ui: UiState) {
                 if (entry > 0) pnl / (qty * entry) * 100 else 0.0, r[4] as String)
         }
         ui.equity = ui.cash + ui.positionsValue
-        ui.trades = paper.optJSONArray("recent_trades").mapObjects {
-            TradeView(it.optString("side"), it.optString("symbol").removeSuffix("USDT"),
-                it.optDouble("qty"), it.optDouble("price"), it.optDouble("pnl"),
-                it.optDouble("ts"), it.optString("reason"))
-        }
+    }
 
-        val agents = api("/agents/status")
+    if (ui.online) runCatching { api("/agents/status") }.getOrNull()?.let { agents ->
         ui.agents = agents.optJSONArray("agents").mapObjects {
             AgentView(it.optString("name"), it.optString("state"), it.optString("detail"))
         }
@@ -215,8 +283,9 @@ private suspend fun refresh(ui: UiState) {
             val d = diag.optJSONObject(s) ?: JSONObject()
             "${s.removeSuffix("USDT")}  ${fmt2(d.optDouble("score"))}/${fmt2(d.optDouble("out_of"))}  ·  ${reasonTr(d.optString("reason"))}"
         }?.toList() ?: emptyList()
+    }
 
-        val learning = api("/learning/status")
+    if (ui.online) runCatching { api("/learning/status") }.getOrNull()?.let { learning ->
         ui.generation = learning.optInt("generation")
         ui.optimizing = learning.optBoolean("optimizing")
         learning.optJSONObject("params")?.let {
@@ -234,29 +303,58 @@ private suspend fun refresh(ui: UiState) {
             val testText = if (test != null) " · test: ${test.optInt("trades")} işlem, ${fmt2(test.optDouble("expectancy_r"))}R/işlem" else ""
             "${clock(r.optDouble("ts"))} · ${r.optString("note")}$testText"
         }
+    }
 
-        ui.equityCurve = api("/paper/equity").optJSONArray("points").mapObjects { it.optDouble("equity") }
-        ui.coins = api("/market/top").optJSONArray("items").mapObjects {
+    if (ui.online) runCatching { api("/paper/equity") }.getOrNull()?.let { eq ->
+        ui.equityCurve = eq.optJSONArray("points").mapObjects { it.optDouble("equity") }
+    }
+
+    val serverCoins = if (ui.online) runCatching {
+        api("/market/top").optJSONArray("items").mapObjects {
             CoinView(it.optString("symbol").removeSuffix("USDT"), it.optDouble("price"),
                 it.optDouble("quote_volume_usdt"), it.optDouble("change_24h_pct", 0.0))
         }
-        ui.status = if (ui.online) "Yerel F-TRADE motoru bağlı · Binance verisi güncel" else "Sunucu yanıtı geçersiz"
-    } catch (e: Exception) {
-        ui.online = false
-        ui.status = "Bağlantı kurulamadı: ${e.message ?: "bilinmeyen hata"}. Termux'ta scripts/start-termux.sh çalışıyor mu?"
+    }.getOrNull() else null
+    val coins = serverCoins?.takeIf { it.isNotEmpty() } ?: runCatching { binanceTop() }.getOrNull()
+    if (coins != null) ui.coins = coins
+    // The server's /market/top before v1.5.0 has no 24h change; take it from Binance directly.
+    if (serverCoins != null && serverCoins.all { it.change == 0.0 }) {
+        runCatching { binanceTop() }.getOrNull()?.associateBy { it.symbol }?.let { direct ->
+            ui.coins = serverCoins.map { c -> direct[c.symbol]?.let { c.copy(change = it.change) } ?: c }
+        }
+    }
+    ui.marketError = if (coins == null) "Piyasa verisi alınamadı: internet bağlantısını kontrol et." else ""
+
+    ui.status = when {
+        !ui.online -> "Yerel sunucuya ulaşılamıyor. Termux'ta: cd ~/F-TRADE && bash scripts/start-termux.sh"
+        ui.serverOutdated -> "Termux sunucusu eski sürüm. Güncellemek için: cd ~/F-TRADE && git pull && bash scripts/start-termux.sh"
+        else -> "Yerel F-TRADE motoru bağlı · Binance verisi güncel"
     }
 }
 
 // ------------------------------------------------------------------ formatting
 private val us2 = NumberFormat.getNumberInstance(Locale.US).apply { minimumFractionDigits = 2; maximumFractionDigits = 2 }
 private fun fmt2(v: Double) = if (v.isNaN()) "—" else us2.format(v)
+private val subscripts = "₀₁₂₃₄₅₆₇₈₉"
 private fun price(v: Double): String {
-    val digits = when { v >= 1000 -> 2; v >= 1 -> 4; v >= 0.01 -> 5; else -> 8 }
+    if (v > 0 && v < 0.001) {
+        // 0.000004521 -> 0.0₅4521 (crypto-style zero count) so tiny prices fit in a table cell.
+        val plain = java.math.BigDecimal(v).round(java.math.MathContext(4)).toPlainString()
+        val decimals = plain.substringAfter(".")
+        val zeros = decimals.takeWhile { it == '0' }.length
+        val digits = decimals.drop(zeros).trimEnd('0').ifEmpty { "0" }
+        return "0.0" + zeros.toString().map { subscripts[it - '0'] }.joinToString("") + digits
+    }
+    val digits = when { v >= 1000 -> 2; v >= 1 -> 4; else -> 5 }
     return NumberFormat.getNumberInstance(Locale.US).apply { minimumFractionDigits = digits; maximumFractionDigits = digits }.format(v)
 }
-private fun qty(v: Double): String {
-    val digits = when { v >= 100 -> 2; v >= 1 -> 3; else -> 5 }
-    return NumberFormat.getNumberInstance(Locale.US).apply { minimumFractionDigits = 2; maximumFractionDigits = digits }.format(v)
+private fun qty(v: Double): String = when {
+    v >= 1_000_000_000 -> fmt2(v / 1_000_000_000) + "B"
+    v >= 1_000_000 -> fmt2(v / 1_000_000) + "M"
+    v >= 10_000 -> fmt2(v / 1_000) + "K"
+    else -> NumberFormat.getNumberInstance(Locale.US).apply {
+        minimumFractionDigits = 2; maximumFractionDigits = when { v >= 100 -> 2; v >= 1 -> 3; else -> 5 }
+    }.format(v)
 }
 private fun signed(v: Double) = (if (v > 0) "+" else "") + fmt2(v)
 private fun clock(ts: Double) = SimpleDateFormat("HH:mm:ss", Locale("tr", "TR")).format(Date((ts * 1000).toLong()))
@@ -300,7 +398,7 @@ private fun FTradeScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ui = remember { UiState() }
-    var tab by remember { mutableIntStateOf(2) }
+    var tab by remember { mutableIntStateOf(0) }
     var confirmReset by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -345,10 +443,11 @@ private fun FTradeScreen() {
                 contentPadding = PaddingValues(top = 10.dp, bottom = 16.dp)
             ) {
                 item { Header(ui.online) }
+                if (!ui.online || ui.serverOutdated) item { ServerBanner(ui) }
                 when (tab) {
-                    0 -> summaryTab(ui, onStart, onStop) { confirmReset = true }
-                    1 -> analysisTab(ui) { action("/learning/optimize") }
-                    2 -> portfolioTab(ui)
+                    0 -> portfolioTab(ui)
+                    1 -> summaryTab(ui, onStart, onStop) { confirmReset = true }
+                    2 -> analysisTab(ui) { action("/learning/optimize") }
                     else -> marketTab(ui)
                 }
             }
@@ -366,7 +465,8 @@ private fun Header(online: Boolean) {
             Text("F-TRADE", fontSize = 30.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic,
                 letterSpacing = 1.sp,
                 style = TextStyle(brush = Brush.linearGradient(listOf(Color(0xFF3FA9FF), Color(0xFFDDE6F0), Color(0xFFA9B6C6)))))
-            Text("DIGITAL ASSET  /  PAPER TERMINAL", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
+            Text("DIGITAL ASSET / PAPER TERMINAL", color = Muted, fontSize = 8.sp, letterSpacing = 0.6.sp,
+                maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
         }
         val tint = if (online) Up else Warn
         Row(
@@ -383,9 +483,23 @@ private fun Header(online: Boolean) {
 }
 
 @Composable
+private fun ServerBanner(ui: UiState) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Warn.copy(alpha = 0.12f))
+            .border(1.dp, Warn.copy(alpha = 0.6f), RoundedCornerShape(12.dp)).padding(12.dp)
+    ) {
+        Text(if (ui.online) "SUNUCU GÜNCELLENMELİ" else "MOTOR ÇEVRİMDIŞI", color = Warn, fontSize = 12.sp, fontWeight = FontWeight.Black)
+        Spacer(Modifier.height(4.dp))
+        Text(ui.status, color = White, fontSize = 11.sp, lineHeight = 15.sp)
+        if (!ui.online) Text("Piyasa ve anlık fiyatlar Binance'ten doğrudan gösterilir; otomatik işlem için sunucu gerekir.",
+            color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+    }
+}
+
+@Composable
 private fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
-    val items = listOf("ÖZET" to R.drawable.ic_nav_home, "ANALİZ" to R.drawable.ic_nav_pulse,
-                       "PORTFÖY" to R.drawable.ic_nav_portfolio, "PİYASA" to R.drawable.ic_nav_market)
+    val items = listOf("PORTFÖY" to R.drawable.ic_nav_portfolio, "ÖZET" to R.drawable.ic_nav_home,
+                       "ANALİZ" to R.drawable.ic_nav_pulse, "PİYASA" to R.drawable.ic_nav_market)
     Box(Modifier.fillMaxWidth().background(Bg).navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Panel)
@@ -750,6 +864,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.analysisTab(ui: UiSta
 private fun androidx.compose.foundation.lazy.LazyListScope.marketTab(ui: UiState) {
     item { SectionTitle("PİYASA  ·  EN HACİMLİ ${ui.coins.size}", R.drawable.ic_nav_market) }
     item { Text("BINANCE SPOT · 24 SAATLİK USDT HACMİNE GÖRE · OTOMATİK YENİLENİR", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
+    if (ui.coins.isEmpty()) item {
+        Text(ui.marketError.ifBlank { "Piyasa verisi yükleniyor…" }, color = if (ui.marketError.isBlank()) Muted else Warn, fontSize = 11.sp)
+    }
     items(ui.coins) { coin ->
         GlowCard(padding = 10.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
