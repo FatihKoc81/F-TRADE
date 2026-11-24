@@ -51,6 +51,6 @@ jobs:
         if: env.ANDROID_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != ''
         uses: actions/upload-artifact@v4
         with:
-          name: F-TRADE-1.4.4-signed
+          name: F-TRADE-1.4.5-signed
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30
