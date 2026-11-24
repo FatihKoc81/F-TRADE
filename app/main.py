@@ -1,4 +1,6 @@
 import asyncio
+import subprocess
+from pathlib import Path
 import json
 import re
 import httpx
@@ -20,7 +22,7 @@ async def lifespan(app: FastAPI):
         pass
 
 
-app = FastAPI(title="F-TRADE", version="1.5.0",
+app = FastAPI(title="F-TRADE", version="1.5.2",
               description="Research and paper trading only. Live orders disabled.",
               lifespan=lifespan)
 
@@ -212,6 +214,39 @@ async def agents_status():
         "signal_policy": "BUY requires weighted ensemble score >= learned threshold, bullish "
                          "EMA50/200 regime, fee-clearing target; max 5 open positions"
     }
+
+
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+# Fixed command line: wait for the HTTP response to leave, then rerun the Termux launcher,
+# which installs dependencies, stops the old server and starts the new one.
+RESTART_COMMAND = ["bash", "-c", "sleep 2; exec bash scripts/start-termux.sh"]
+
+
+def _git(*args):
+    return subprocess.run(["git", *args], cwd=PROJECT_DIR, capture_output=True, text=True, timeout=120)
+
+
+@app.post("/system/update")
+async def system_update():
+    """Pull the latest code from the configured origin and restart this local server."""
+    if not (PROJECT_DIR / ".git").exists():
+        raise HTTPException(status_code=409, detail="Sunucu klasörü bir git deposu değil")
+    before = (await asyncio.to_thread(_git, "rev-parse", "--short", "HEAD")).stdout.strip()
+    pulled = await asyncio.to_thread(_git, "pull", "--ff-only")
+    if pulled.returncode != 0:
+        raise HTTPException(status_code=502,
+                            detail="git pull başarısız: " + (pulled.stderr or pulled.stdout).strip()[-240:])
+    after = (await asyncio.to_thread(_git, "rev-parse", "--short", "HEAD")).stdout.strip()
+    updated = before != after
+    restarting = False
+    if updated and (PROJECT_DIR / "scripts" / "start-termux.sh").exists():
+        log = open(PROJECT_DIR / "ftrade-update.log", "ab")
+        subprocess.Popen(RESTART_COMMAND, cwd=PROJECT_DIR, stdout=log, stderr=log,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+        restarting = True
+    summary = f"{before} → {after}, yeniden başlatılıyor" if updated else f"zaten güncel ({after})"
+    return {"status": "ok", "updated": updated, "before": before, "after": after,
+            "restarting": restarting, "summary": summary}
 
 
 @app.get("/")

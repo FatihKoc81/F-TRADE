@@ -69,3 +69,11 @@ No strategy can guarantee profit. Results are simulated with 0.1% fee and 0.05% 
 `/agents/status`, `/market/top`, `/market/prices?symbols=`, `/market/ticker/{symbol}`.
 
 Real-money trading is intentionally absent from this release.
+
+## Updates
+- **App:** every push to `main` that changes the app builds the signed APK and publishes it as the
+  GitHub Release `v<versionName>`. In the app, ÖZET → GÜNCELLEME → "İNDİR VE KUR" downloads it and opens
+  the installer. Bump `versionName`/`versionCode` in `app/build.gradle.kts` for every release.
+- **Termux server:** "TERMUX SUNUCUSUNU GÜNCELLE" calls `POST /system/update`, which runs
+  `git pull --ff-only` and restarts the server through `scripts/start-termux.sh`. A server older than
+  1.5.2 lacks this endpoint; update it once by hand: `cd ~/F-TRADE && git pull && bash scripts/start-termux.sh`.

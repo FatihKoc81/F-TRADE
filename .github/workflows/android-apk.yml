@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write  # publish the signed APK as a GitHub Release for the in-app updater
 
 jobs:
   build:
@@ -51,6 +51,19 @@ jobs:
         if: env.ANDROID_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != ''
         uses: actions/upload-artifact@v4
         with:
-          name: F-TRADE-1.5.1-signed
+          name: F-TRADE-signed
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30
+      - name: Publish release for the in-app updater
+        if: github.ref == 'refs/heads/main' && env.ANDROID_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          cp app/build/outputs/apk/release/app-release.apk "F-TRADE-${VERSION}.apk"
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            gh release upload "v${VERSION}" "F-TRADE-${VERSION}.apk" --clobber
+          else
+            gh release create "v${VERSION}" "F-TRADE-${VERSION}.apk" --target "${GITHUB_SHA}" \
+              --title "F-TRADE ${VERSION}" --notes "İmzalı APK. Uygulama içinden: ÖZET > GÜNCELLEME > İNDİR VE KUR."
+          fi

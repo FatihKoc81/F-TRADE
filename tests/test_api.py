@@ -11,7 +11,7 @@ def test_health_is_paper_only():
     assert response.json()["mode"] == "paper-only"
     assert response.json()["live_trading_enabled"] is False
     # The Android app compares this with the minimum server version it needs.
-    assert response.json()["version"] == "1.5.0"
+    assert response.json()["version"] == "1.5.2"
 
 
 def test_root_disables_live_trading():
@@ -59,3 +59,37 @@ def test_ema_and_rsi_are_bounded():
 
 def test_analyzer_waits_for_insufficient_history():
     assert analyze([])["signal"] == "WAIT"
+
+
+def test_system_update_pulls_and_restarts(monkeypatch):
+    import subprocess
+    from app import main
+    heads = iter(["aaa111\n", "bbb222\n"])
+    calls, spawned = [], []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        out = next(heads) if cmd[1] == "rev-parse" else "Fast-forward\n"
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+    monkeypatch.setattr(main.subprocess, "run", fake_run)
+    monkeypatch.setattr(main.subprocess, "Popen", lambda cmd, **kw: spawned.append(cmd))
+    monkeypatch.setattr(main, "PROJECT_DIR", main.PROJECT_DIR)
+    body = client.post("/system/update").json()
+    assert ["git", "pull", "--ff-only"] in calls
+    assert body["updated"] is True and body["restarting"] is True
+    assert spawned == [main.RESTART_COMMAND]
+
+
+def test_system_update_reports_pull_failure(monkeypatch):
+    import subprocess
+    from app import main
+
+    def fake_run(cmd, **kwargs):
+        code = 1 if cmd[1] == "pull" else 0
+        return subprocess.CompletedProcess(cmd, code, "abc\n", "conflict")
+
+    monkeypatch.setattr(main.subprocess, "run", fake_run)
+    response = client.post("/system/update")
+    assert response.status_code == 502
+    assert "conflict" in response.json()["detail"]

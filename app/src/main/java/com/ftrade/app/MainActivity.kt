@@ -402,8 +402,53 @@ private fun FTradeScreen() {
     var confirmReset by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    val update = remember { UpdateState() }
+    val installedVersion = remember { Updater.installedVersion(context) }
+
     LaunchedEffect(Unit) {
         while (true) { refresh(ui); delay(15000) }
+    }
+    LaunchedEffect(Unit) {
+        while (true) { checkForUpdate(update, installedVersion); delay(30 * 60 * 1000L) }
+    }
+
+    fun startUpdate() {
+        val release = update.release ?: return
+        // A finished download only needs the installer (e.g. after granting the install permission).
+        update.file?.takeIf { it.exists() }?.let { file ->
+            if (!Updater.needsInstallPermission(context)) Updater.install(context, file)
+            else update.message = "\"Bu kaynaktan yüklemeye izin ver\" seçeneğini açıp KUR'a tekrar bas."
+            return
+        }
+        update.downloading = true; update.progress = 0f; update.message = ""
+        scope.launch {
+            try {
+                val file = Updater.download(context, release) { update.progress = it }
+                update.file = file
+                update.message = "İndirme tamamlandı. Kurulum ekranı açılıyor…"
+                if (Updater.needsInstallPermission(context))
+                    update.message = "\"Bu kaynaktan yüklemeye izin ver\" seçeneğini açıp KUR'a tekrar bas."
+                else Updater.install(context, file)
+            } catch (e: Exception) {
+                update.message = "İndirme başarısız: ${e.message ?: "bilinmeyen hata"}"
+            }
+            update.downloading = false
+        }
+    }
+    fun updateServer() {
+        ui.busy = true; update.serverMessage = "Sunucu güncelleniyor…"
+        scope.launch {
+            update.serverMessage = try {
+                val result = api("/system/update", "POST")
+                delay(20000)  // the server restarts itself after pulling
+                refresh(ui)
+                if (ui.online && !ui.serverOutdated) "Sunucu güncellendi: ${result.optString("summary")}"
+                else "Güncelleme indirildi, sunucu yeniden başlıyor. Biraz sonra tekrar bak."
+            } catch (e: Exception) {
+                "Uygulamadan güncellenemedi (${e.message}). Termux'ta bir kez çalıştır: cd ~/F-TRADE && git pull && bash scripts/start-termux.sh"
+            }
+            ui.busy = false
+        }
     }
 
     fun action(path: String, after: () -> Unit = {}) {
@@ -444,6 +489,11 @@ private fun FTradeScreen() {
             ) {
                 item { Header(ui.online) }
                 if (!ui.online || ui.serverOutdated) item { ServerBanner(ui) }
+                if (tab == 1 || update.available) item {
+                    UpdateCard(update, installedVersion, ui, { startUpdate() }, { updateServer() }) {
+                        scope.launch { checkForUpdate(update, installedVersion) }
+                    }
+                }
                 when (tab) {
                     0 -> portfolioTab(ui)
                     1 -> summaryTab(ui, onStart, onStop) { confirmReset = true }
@@ -479,6 +529,83 @@ private fun Header(online: Boolean) {
             Spacer(Modifier.width(6.dp))
             Text(if (online) "BAĞLI" else "ÇEVRİMDIŞI", color = White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
+    }
+}
+
+private class UpdateState {
+    var release by mutableStateOf<Updater.Release?>(null)
+    var available by mutableStateOf(false)
+    var checking by mutableStateOf(false)
+    var downloading by mutableStateOf(false)
+    var progress by mutableFloatStateOf(0f)
+    var file by mutableStateOf<java.io.File?>(null)
+    var message by mutableStateOf("")
+    var serverMessage by mutableStateOf("")
+    var lastCheck by mutableStateOf("")
+}
+
+private suspend fun checkForUpdate(update: UpdateState, installed: String) {
+    if (update.checking || update.downloading) return
+    update.checking = true
+    try {
+        val release = Updater.latest()
+        update.release = release
+        update.available = Updater.isNewer(release.version, installed)
+        if (!update.available) update.file = null
+        update.lastCheck = clock(System.currentTimeMillis() / 1000.0)
+        if (update.message.startsWith("Kontrol")) update.message = ""
+    } catch (e: Exception) {
+        update.message = "Kontrol edilemedi: ${e.message ?: "bağlantı hatası"}"
+    }
+    update.checking = false
+}
+
+@Composable
+private fun UpdateCard(update: UpdateState, installed: String, ui: UiState, onDownload: () -> Unit,
+                       onServerUpdate: () -> Unit, onCheck: () -> Unit) {
+    GlowCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("GÜNCELLEME", color = White, fontSize = 14.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+            Text(if (update.available) "● YENİ SÜRÜM" else "● GÜNCEL", color = if (update.available) Warn else Up,
+                fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(4.dp))
+        val latest = update.release?.version
+        Text("Yüklü: v$installed" + (latest?.let { "  ·  Son sürüm: v$it" } ?: "") +
+                (if (update.lastCheck.isNotBlank()) "  ·  kontrol ${update.lastCheck}" else ""),
+            color = Muted, fontSize = 11.sp)
+        if (update.downloading) {
+            Spacer(Modifier.height(8.dp))
+            if (update.progress >= 0f) {
+                LinearProgressIndicator(progress = { update.progress }, modifier = Modifier.fillMaxWidth().height(6.dp),
+                    color = Neon, trackColor = Line)
+                Text("İndiriliyor… %${(update.progress * 100).toInt()}", color = NeonSoft, fontSize = 11.sp)
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(6.dp), color = Neon, trackColor = Line)
+                Text("İndiriliyor…", color = NeonSoft, fontSize = 11.sp)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (update.available) {
+            val ready = update.file?.exists() == true
+            Button(onClick = onDownload, enabled = !update.downloading, modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = White)) {
+                Text(if (ready) "KUR  ·  v$latest" else "İNDİR VE KUR  ·  v$latest", fontWeight = FontWeight.Black)
+            }
+        } else {
+            OutlinedButton(onClick = onCheck, enabled = !update.checking, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Text(if (update.checking) "KONTROL EDİLİYOR…" else "GÜNCELLEMEYİ KONTROL ET", color = NeonSoft, fontWeight = FontWeight.Black, fontSize = 12.sp)
+            }
+        }
+        if (update.message.isNotBlank()) Text(update.message, color = Warn, fontSize = 10.sp, lineHeight = 14.sp)
+        if (ui.online) {
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = onServerUpdate, enabled = !ui.busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Text(if (ui.serverOutdated) "TERMUX SUNUCUSUNU GÜNCELLE (ESKİ)" else "TERMUX SUNUCUSUNU GÜNCELLE",
+                    color = if (ui.serverOutdated) Warn else Muted, fontWeight = FontWeight.Black, fontSize = 12.sp)
+            }
+        }
+        if (update.serverMessage.isNotBlank()) Text(update.serverMessage, color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
     }
 }
 
