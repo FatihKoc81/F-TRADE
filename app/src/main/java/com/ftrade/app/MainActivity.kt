@@ -1,376 +1,294 @@
 package com.ftrade.app
 
-import android.os.Bundle
+import android.Manifest
 import android.content.Intent
+import android.os.Build
+import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 private const val API = "http://127.0.0.1:8000"
-private val Bg = Color(0xFF090C12)
-private val Panel = Color(0xFF151B24)
-private val Green = Color(0xFF86A9D8)
-private val Muted = Color(0xFF9AA7B8)
-private val White = Color(0xFFF1F3F6)
+private const val START_BALANCE = 1000.0
 
-private data class PositionView(val symbol: String, val qty: Double, val entry: Double, val currentPrice: Double, val marketValue: Double, val unrealizedPnl: Double)
+// Palette taken from the approved F-TRADE logo and portfolio mockup.
+private val Bg = Color(0xFF02060D)
+private val BgTop = Color(0xFF061428)
+private val Panel = Color(0xFF07111F)
+private val PanelHi = Color(0xFF0B1A2E)
+private val Line = Color(0xFF16345A)
+private val Neon = Color(0xFF1E90FF)
+private val NeonSoft = Color(0xFF5DB3FF)
+private val Up = Color(0xFF2BE36F)
+private val Down = Color(0xFFFF4D5E)
+private val Warn = Color(0xFFFFB86B)
+private val Muted = Color(0xFF8FA3BF)
+private val White = Color(0xFFF2F6FB)
+
+private data class PositionView(
+    val symbol: String, val qty: Double, val entry: Double, val current: Double,
+    val value: Double, val pnl: Double, val pnlPct: Double, val strategies: String
+)
+private data class TradeView(val side: String, val symbol: String, val qty: Double, val price: Double,
+                             val pnl: Double, val ts: Double, val reason: String)
+private data class CoinView(val symbol: String, val price: Double, val volume: Double, val change: Double)
+private data class AgentView(val name: String, val state: String, val detail: String)
+private data class StrategyView(val name: String, val label: String, val weight: Double, val trades: Int,
+                                val winRate: Double?, val expectancy: Double?, val btTrades: Int)
+
+private class UiState {
+    var online by mutableStateOf(false)
+    var status by mutableStateOf("Sunucuya bağlanılıyor…")
+    var autoEnabled by mutableStateOf(false)
+    var cash by mutableDoubleStateOf(START_BALANCE)
+    var equity by mutableDoubleStateOf(START_BALANCE)
+    var realized by mutableDoubleStateOf(0.0)
+    var fees by mutableDoubleStateOf(0.0)
+    var winRate by mutableStateOf<Double?>(null)
+    var closedTrades by mutableIntStateOf(0)
+    var tradeCount by mutableIntStateOf(0)
+    var halted by mutableStateOf(false)
+    var haltReason by mutableStateOf("")
+    var regime by mutableStateOf("neutral")
+    var riskMult by mutableDoubleStateOf(1.0)
+    var positions by mutableStateOf<List<PositionView>>(emptyList())
+    var trades by mutableStateOf<List<TradeView>>(emptyList())
+    var coins by mutableStateOf<List<CoinView>>(emptyList())
+    var agents by mutableStateOf<List<AgentView>>(emptyList())
+    var candidates by mutableStateOf<List<String>>(emptyList())
+    var diagnostics by mutableStateOf<List<String>>(emptyList())
+    var equityCurve by mutableStateOf<List<Double>>(emptyList())
+    var strategies by mutableStateOf<List<StrategyView>>(emptyList())
+    var generation by mutableIntStateOf(0)
+    var params by mutableStateOf("—")
+    var optimizerNote by mutableStateOf("Henüz optimizasyon yapılmadı")
+    var optimizing by mutableStateOf(false)
+    var lastCycle by mutableStateOf("—")
+    var lastError by mutableStateOf("")
+    var actionError by mutableStateOf("")
+    var busy by mutableStateOf(false)
+
+    val positionsValue get() = positions.sumOf { it.value }
+    val openPnl get() = positions.sumOf { it.pnl }
+    val totalPnl get() = equity - START_BALANCE
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { FTradeScreen() }
+        setContent { FTradeApp() }
     }
 }
 
 private suspend fun api(path: String, method: String = "GET"): JSONObject = withContext(Dispatchers.IO) {
     val connection = (URL(API + path).openConnection() as HttpURLConnection).apply {
         requestMethod = method
-        connectTimeout = 45000
-        readTimeout = 45000
+        connectTimeout = 15000
+        readTimeout = 60000
         setRequestProperty("Accept", "application/json")
     }
     try {
-        val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
-        val body = stream.bufferedReader().use { it.readText() }
-        if (connection.responseCode !in 200..299) error("Sunucu HTTP ${connection.responseCode}: $body")
+        val code = connection.responseCode
+        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+        val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        if (code !in 200..299) {
+            val detail = runCatching { JSONObject(body).optString("detail") }.getOrNull()
+            error(detail?.takeIf { it.isNotBlank() } ?: "Sunucu HTTP $code")
+        }
         JSONObject(body)
     } finally {
         connection.disconnect()
     }
 }
 
+private inline fun <T> JSONArray?.mapObjects(block: (JSONObject) -> T): List<T> =
+    if (this == null) emptyList() else (0 until length()).map { block(getJSONObject(it)) }
+
+private fun JSONObject.optDoubleOrNull(key: String): Double? =
+    if (isNull(key) || !has(key)) null else optDouble(key).takeUnless { it.isNaN() }
+
+private suspend fun refresh(ui: UiState) {
+    try {
+        ui.online = api("/health").optString("status") == "ok"
+        val paper = api("/paper/status")
+        ui.autoEnabled = paper.optBoolean("auto_enabled")
+        ui.cash = paper.optDouble("cash_usdt", START_BALANCE)
+        ui.realized = paper.optDouble("realized_pnl_usdt", 0.0)
+        ui.fees = paper.optDouble("fees_paid_usdt", 0.0)
+        ui.winRate = paper.optDoubleOrNull("win_rate")
+        ui.closedTrades = paper.optInt("closed_trades")
+        ui.tradeCount = paper.optInt("trade_count")
+        ui.halted = paper.optBoolean("halted")
+        ui.haltReason = paper.optString("halt_reason").takeUnless { it == "null" } ?: ""
+        ui.regime = paper.optString("regime").takeUnless { it.isBlank() || it == "null" } ?: "neutral"
+        ui.riskMult = paper.optJSONObject("risk")?.optDouble("risk_multiplier", 1.0) ?: 1.0
+        ui.lastError = paper.optString("last_error").takeUnless { it == "null" } ?: ""
+        val cycleTs = paper.optDouble("last_cycle", 0.0)
+        ui.lastCycle = if (cycleTs > 0) clock(cycleTs) else "—"
+
+        val raw = paper.optJSONArray("positions").mapObjects {
+            listOf(it.optString("symbol"), it.optDouble("qty"), it.optDouble("entry"),
+                   it.optDouble("mark"), it.optString("strategies"))
+        }
+        val live = try {
+            if (raw.isEmpty()) emptyMap() else {
+                val query = URLEncoder.encode(raw.joinToString(",") { it[0] as String }, "UTF-8")
+                api("/market/prices?symbols=$query").optJSONArray("items")
+                    .mapObjects { it.optString("symbol") to it.optDouble("price") }.toMap()
+            }
+        } catch (_: Exception) { emptyMap() }
+        ui.positions = raw.map { r ->
+            val symbol = r[0] as String
+            val qty = r[1] as Double
+            val entry = r[2] as Double
+            val mark = (r[3] as Double).takeIf { it > 0 } ?: entry
+            val current = live[symbol]?.takeIf { it > 0 } ?: mark
+            val pnl = qty * current * 0.999 - qty * entry * 1.001
+            PositionView(symbol.removeSuffix("USDT"), qty, entry, current, qty * current, pnl,
+                if (entry > 0) pnl / (qty * entry) * 100 else 0.0, r[4] as String)
+        }
+        ui.equity = ui.cash + ui.positionsValue
+        ui.trades = paper.optJSONArray("recent_trades").mapObjects {
+            TradeView(it.optString("side"), it.optString("symbol").removeSuffix("USDT"),
+                it.optDouble("qty"), it.optDouble("price"), it.optDouble("pnl"),
+                it.optDouble("ts"), it.optString("reason"))
+        }
+
+        val agents = api("/agents/status")
+        ui.agents = agents.optJSONArray("agents").mapObjects {
+            AgentView(it.optString("name"), it.optString("state"), it.optString("detail"))
+        }
+        val cand = agents.optJSONArray("candidates")
+        ui.candidates = (0 until (cand?.length() ?: 0)).map { cand!!.optString(it).removeSuffix("USDT") }
+        val diag = agents.optJSONObject("diagnostics")
+        ui.diagnostics = diag?.keys()?.asSequence()?.map { s ->
+            val d = diag.optJSONObject(s) ?: JSONObject()
+            "${s.removeSuffix("USDT")}  ${fmt2(d.optDouble("score"))}/${fmt2(d.optDouble("out_of"))}  ·  ${reasonTr(d.optString("reason"))}"
+        }?.toList() ?: emptyList()
+
+        val learning = api("/learning/status")
+        ui.generation = learning.optInt("generation")
+        ui.optimizing = learning.optBoolean("optimizing")
+        learning.optJSONObject("params")?.let {
+            ui.params = "Eşik ${fmt2(it.optDouble("threshold"))} · Stop ${fmt2(it.optDouble("stop_atr"))} ATR · Hedef ${fmt2(it.optDouble("tp_r"))}R"
+        }
+        ui.strategies = learning.optJSONArray("strategies").mapObjects {
+            StrategyView(it.optString("name"), it.optString("label"), it.optDouble("weight", 1.0),
+                it.optInt("trades"), it.optDoubleOrNull("win_rate"), it.optDoubleOrNull("expectancy_r"),
+                it.optInt("backtest_trades"))
+        }
+        val runs = learning.optJSONArray("runs")
+        ui.optimizerNote = if (runs == null || runs.length() == 0) "Henüz optimizasyon yapılmadı" else {
+            val r = runs.getJSONObject(0)
+            val test = r.optJSONObject("test")
+            val testText = if (test != null) " · test: ${test.optInt("trades")} işlem, ${fmt2(test.optDouble("expectancy_r"))}R/işlem" else ""
+            "${clock(r.optDouble("ts"))} · ${r.optString("note")}$testText"
+        }
+
+        ui.equityCurve = api("/paper/equity").optJSONArray("points").mapObjects { it.optDouble("equity") }
+        ui.coins = api("/market/top").optJSONArray("items").mapObjects {
+            CoinView(it.optString("symbol").removeSuffix("USDT"), it.optDouble("price"),
+                it.optDouble("quote_volume_usdt"), it.optDouble("change_24h_pct", 0.0))
+        }
+        ui.status = if (ui.online) "Yerel F-TRADE motoru bağlı · Binance verisi güncel" else "Sunucu yanıtı geçersiz"
+    } catch (e: Exception) {
+        ui.online = false
+        ui.status = "Bağlantı kurulamadı: ${e.message ?: "bilinmeyen hata"}. Termux'ta scripts/start-termux.sh çalışıyor mu?"
+    }
+}
+
+// ------------------------------------------------------------------ formatting
+private val us2 = NumberFormat.getNumberInstance(Locale.US).apply { minimumFractionDigits = 2; maximumFractionDigits = 2 }
+private fun fmt2(v: Double) = if (v.isNaN()) "—" else us2.format(v)
+private fun price(v: Double): String {
+    val digits = when { v >= 1000 -> 2; v >= 1 -> 4; v >= 0.01 -> 5; else -> 8 }
+    return NumberFormat.getNumberInstance(Locale.US).apply { minimumFractionDigits = digits; maximumFractionDigits = digits }.format(v)
+}
+private fun qty(v: Double): String {
+    val digits = when { v >= 100 -> 2; v >= 1 -> 3; else -> 5 }
+    return NumberFormat.getNumberInstance(Locale.US).apply { minimumFractionDigits = 2; maximumFractionDigits = digits }.format(v)
+}
+private fun signed(v: Double) = (if (v > 0) "+" else "") + fmt2(v)
+private fun clock(ts: Double) = SimpleDateFormat("HH:mm:ss", Locale("tr", "TR")).format(Date((ts * 1000).toLong()))
+private fun pnlColor(v: Double) = if (v >= 0) Up else Down
+private fun reasonTr(reason: String) = when {
+    reason == "bear_market_filter" -> "düşüş trendi filtresi"
+    reason == "volatility_filter" -> "oynaklık filtresi"
+    reason == "fee_filter" -> "hedef komisyonu karşılamıyor"
+    reason == "no_setup" -> "kurulum yok"
+    reason == "insufficient_history" -> "yetersiz geçmiş"
+    reason.startsWith("weak:") -> "zayıf: " + reason.removePrefix("weak:")
+    else -> reason
+}
+private fun exitTr(reason: String) = when (reason) {
+    "stop_loss" -> "zarar kes"; "take_profit" -> "kâr al"; "trail_stop" -> "iz süren stop"
+    "breakeven" -> "başa baş"; "time_exit" -> "süre doldu"; "trend_exit" -> "trend döndü"
+    else -> reason
+}
+
+// ------------------------------------------------------------------ app shell
 @Composable
-fun FTradeScreen() {
-    val context = LocalContext.current
-    var status by remember { mutableStateOf("Sunucuya bağlanılıyor…") }
-    var serverOnline by remember { mutableStateOf(false) }
-    var autoEnabled by remember { mutableStateOf(false) }
-    var cash by remember { mutableStateOf("1.000,00") }
-    var positions by remember { mutableStateOf<List<PositionView>>(emptyList()) }
-    var positionsTotal by remember { mutableDoubleStateOf(0.0) }
-    var accountTotal by remember { mutableDoubleStateOf(1000.0) }
-    var trades by remember { mutableStateOf<List<String>>(emptyList()) }
-    var prices by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
-    var agentCards by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var lastCycle by remember { mutableStateOf("Henüz döngü yok") }
-    var tradeCount by remember { mutableStateOf("0") }
-    var lastError by remember { mutableStateOf("") }
-    var candidates by remember { mutableStateOf("Henüz sinyal yok") }
-    var signalDetails by remember { mutableStateOf("Sinyal puanları yükleniyor…") }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
-    val fmt = remember { NumberFormat.getNumberInstance(Locale.US).apply { minimumFractionDigits = 2; maximumFractionDigits = 2 } }
-
-    suspend fun refresh() {
-        try {
-            val health = api("/health")
-            serverOnline = health.optString("status") == "ok"
-            val paper = api("/paper/status")
-            autoEnabled = paper.optBoolean("auto_enabled")
-            val cashValue = paper.optDouble("cash_usdt", 1000.0)
-            cash = fmt.format(cashValue)
-            val pos = paper.optJSONArray("positions")
-            val rawPositions = (0 until (pos?.length() ?: 0)).map { i ->
-                val p = pos!!.getJSONObject(i)
-                Triple(p.optString("symbol"), p.optDouble("qty"), p.optDouble("entry"))
-            }
-            val livePriceMap = try {
-                if (rawPositions.isEmpty()) emptyMap() else {
-                    val query = java.net.URLEncoder.encode(rawPositions.joinToString(",") { it.first }, "UTF-8")
-                    val live = api("/market/prices?symbols=$query").optJSONArray("items")
-                    (0 until (live?.length() ?: 0)).associate { i ->
-                        val item = live!!.getJSONObject(i)
-                        item.optString("symbol") to item.optDouble("price")
-                    }
-                }
-            } catch (_: Exception) { emptyMap() }
-            positions = rawPositions.map { (symbol, qty, entry) ->
-                val current = livePriceMap[symbol]?.takeIf { it > 0 } ?: entry
-                PositionView(symbol.removeSuffix("USDT"), qty, entry, current, qty * current, qty * (current - entry))
-            }
-            positionsTotal = positions.sumOf { it.marketValue }
-            accountTotal = cashValue + positionsTotal
-            val hist = paper.optJSONArray("recent_trades")
-            trades = (0 until (hist?.length() ?: 0)).map { i ->
-                val t = hist!!.getJSONObject(i)
-                "${t.optString("side")} ${t.optString("symbol").removeSuffix("USDT")} • ${fmt.format(t.optDouble("pnl"))} USDT"
-            }.reversed()
-            error = ""
-            lastError = paper.optString("last_error").takeUnless { it == "null" } ?: ""
-            val cycleTs = paper.optDouble("last_cycle", 0.0)
-            lastCycle = if (cycleTs > 0) java.text.SimpleDateFormat("HH:mm:ss", Locale("tr", "TR")).format(java.util.Date((cycleTs * 1000).toLong())) else "Henüz döngü yok"
-            tradeCount = (paper.optJSONArray("recent_trades")?.length() ?: 0).toString()
-            val agentData = api("/agents/status")
-            val agentArray = agentData.optJSONArray("agents")
-            agentCards = (0 until (agentArray?.length() ?: 0)).map { i ->
-                val a = agentArray!!.getJSONObject(i)
-                a.optString("name") to "${a.optString("state")} • ${a.optString("detail")}"
-            }
-            val candidateArray = agentData.optJSONArray("candidates")
-            candidates = if (candidateArray == null || candidateArray.length() == 0) "Şu anda onaylı alım adayı yok" else
-                (0 until candidateArray.length()).joinToString(" • ") { candidateArray.optString(it).removeSuffix("USDT") }
-            val diagnostics = agentData.optJSONObject("diagnostics")
-            signalDetails = if (diagnostics == null || diagnostics.length() == 0) "Parite analizi bekleniyor" else {
-                diagnostics.keys().asSequence().map { symbol ->
-                    val d = diagnostics.optJSONObject(symbol) ?: JSONObject()
-                    "${symbol.removeSuffix("USDT")}: ${d.optInt("score")}/7 • ${d.optString("reason")}"
-                }.joinToString("\n")
-            }
-            val market = api("/market/top")
-            val items = market.optJSONArray("items")
-            prices = (0 until (items?.length() ?: 0)).map { i ->
-                val item = items!!.getJSONObject(i)
-                val symbol = item.optString("symbol").removeSuffix("USDT")
-                val price = item.optDouble("price")
-                val volume = item.optDouble("quote_volume_usdt")
-                Triple(symbol, "$" + fmt.format(price), "$" + fmt.format(volume / 1_000_000.0) + "M")
-            }
-            status = if (serverOnline) "Render sunucusu bağlı • Binance verisi güncel" else "Sunucu yanıtı geçersiz"
-        } catch (e: Exception) {
-            serverOnline = false
-            status = "Bağlantı kurulamadı: ${e.message ?: "bilinmeyen hata"}"
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            refresh()
-            delay(20000)
-        }
-    }
-
-    var selectedTab by remember { mutableIntStateOf(0) }
-
-    MaterialTheme(colorScheme = darkColorScheme(primary = Green, background = Bg, surface = Panel, onPrimary = Bg, onBackground = White, onSurface = White)) {
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = Bg,
-            bottomBar = {
-                NavigationBar(containerColor = Color(0xFF101620), tonalElevation = 0.dp) {
-                    listOf("ÖZET", "ANALİZ", "PORTFÖY", "PİYASA").forEachIndexed { index, label ->
-                        NavigationBarItem(
-                            selected = selectedTab == index,
-                            onClick = { selectedTab = index },
-                            icon = { Text(listOf("⌂", "⌁", "▤", "↗")[index], fontSize = 18.sp) },
-                            label = { Text(label, fontSize = 9.sp, fontWeight = FontWeight.Bold) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Green,
-                                selectedTextColor = Green,
-                                indicatorColor = Color(0xFF202A38),
-                                unselectedIconColor = Muted,
-                                unselectedTextColor = Muted
-                            )
-                        )
-                    }
-                }
-            }
-        ) { inner ->
-            Column(
-                Modifier.fillMaxSize().padding(inner).padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(painter = painterResource(id = R.drawable.ic_ftrade_mark), contentDescription = "F-TRADE logosu", modifier = Modifier.size(43.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("F-TRADE", color = White, fontSize = 23.sp, fontWeight = FontWeight.Black, letterSpacing = 1.2.sp)
-                        Text("DIGITAL ASSET  /  PAPER TERMINAL", color = Muted, fontSize = 8.sp, letterSpacing = 1.sp)
-                    }
-                    Surface(color = Color(0xFF202A38), shape = RoundedCornerShape(50)) {
-                        Text(if (serverOnline) "● BAĞLI" else "● ÇEVRİMDIŞI", Modifier.padding(horizontal = 11.dp, vertical = 8.dp), color = if (serverOnline) Green else Color(0xFFFFB86B), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                when (selectedTab) {
-                    0 -> {
-                        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
-                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("SANAL CÜZDAN  ·  USDT", color = Muted, fontSize = 10.sp)
-                                Text(cash, color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Başlangıç 1.000 USDT", color = Muted, fontSize = 10.sp, modifier = Modifier.weight(1f))
-                                    Text("PAPER / SIM", color = Green, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
-                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("STRATEJİ KONTROLÜ", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                Text(if (autoEnabled) "Otomatik sanal strateji aktif" else "Otomatik strateji kapalı", color = if (autoEnabled) Green else Muted, fontSize = 10.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        modifier = Modifier.weight(1f).height(42.dp),
-                                        enabled = serverOnline && !busy && !autoEnabled,
-                                        onClick = {
-                                            busy = true; error = ""
-                                            kotlinx.coroutines.MainScope().launch {
-                                                try { api("/paper/auto/start", "POST"); context.startForegroundService(Intent(context, FTradeKeepAliveService::class.java)); refresh() }
-                                                catch (e: Exception) { error = e.message ?: "Başlatılamadı" }
-                                                busy = false
-                                            }
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Bg),
-                                        contentPadding = PaddingValues(4.dp)
-                                    ) { Text("BAŞLAT", fontSize = 11.sp) }
-                                    OutlinedButton(
-                                        modifier = Modifier.weight(1f).height(42.dp),
-                                        enabled = serverOnline && !busy && autoEnabled,
-                                        onClick = {
-                                            busy = true
-                                            kotlinx.coroutines.MainScope().launch {
-                                                try { api("/paper/auto/stop", "POST"); context.stopService(Intent(context, FTradeKeepAliveService::class.java)); refresh() }
-                                                catch (e: Exception) { error = e.message ?: "Durdurulamadı" }
-                                                busy = false
-                                            }
-                                        },
-                                        contentPadding = PaddingValues(4.dp)
-                                    ) { Text("DURDUR", color = White, fontSize = 11.sp) }
-                                }
-                                Text(status, color = Muted, fontSize = 9.sp, maxLines = 2)
-                                if (error.isNotBlank() && error != "null") Text(error, color = Color(0xFFFFB86B), fontSize = 9.sp, maxLines = 2)
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            MiniStat("SON TARAMA", lastCycle, Modifier.weight(1f))
-                            MiniStat("KAYITLI İŞLEM", tradeCount, Modifier.weight(1f))
-                            MiniStat("AÇIK POZİSYON", positions.size.toString(), Modifier.weight(1f))
-                        }
-                        Card(Modifier.weight(1f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
-                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                Text("SİNYAL ADAYLARI", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                Text(candidates, color = Green, fontSize = 11.sp, maxLines = 3)
-                                Divider(color = Color(0xFF293241))
-                                Text("STRATEJİ", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                Text("EMA 20/50/200  ·  MACD  ·  RSI 14  ·  ATR  ·  Hacim teyidi", color = White, fontSize = 10.sp, lineHeight = 15.sp)
-                                Spacer(Modifier.weight(1f))
-                                Text("Güvenlik: Yalnızca sanal işlem. Gerçek Binance emri gönderilmez.", color = Muted, fontSize = 9.sp, maxLines = 2)
-                            }
-                        }
-                    }
-                    1 -> {
-                        Text("ANALİZ MASASI  ·  8 MODÜL", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        val cards = agentCards.ifEmpty { listOf("SCANNER" to "Veri bekleniyor", "MARKET CHECK" to "Veri bekleniyor", "SIGNAL ANALYST" to "Veri bekleniyor", "MOMENTUM" to "Veri bekleniyor", "VOLUME RADAR" to "Veri bekleniyor", "RISK SIZER" to "Veri bekleniyor", "PAPER EXECUTOR" to "Sanal işlem", "EQUITY / LOGGER" to "Bakiye kaydı") }
-                        cards.take(8).chunked(2).forEach { pair ->
-                            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                pair.forEach { agent ->
-                                    Card(Modifier.weight(1f).fillMaxHeight(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(13.dp)) {
-                                        Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.Center) {
-                                            Text(agent.first, color = Green, fontWeight = FontWeight.Bold, fontSize = 10.sp, maxLines = 1)
-                                            Spacer(Modifier.height(5.dp))
-                                            Text(agent.second, color = Muted, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 4)
-                                        }
-                                    }
-                                }
-                                if (pair.size == 1) Spacer(Modifier.weight(1f))
-                            }
-                        }
-                        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(12.dp)) {
-                            Column(Modifier.fillMaxWidth().padding(10.dp)) {
-                                Text("PARİTE TEŞHİSİ", color = White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                Text(signalDetails, color = Muted, fontSize = 9.sp, maxLines = 3)
-                            }
-                        }
-                    }
-                    2 -> {
-                        Text("PORTFÖY  ·  SANAL HESAP", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
-                            Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("TOPLAM NAKİT", color = Muted, fontSize = 9.sp)
-                                Text("$cash USDT", color = White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                                Text("Açık pozisyonların anlık değeri: ${fmt.format(positionsTotal)} USDT", color = Green, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                Text("TOPLAM PORTFÖY: ${fmt.format(accountTotal)} USDT", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                Text("Açık pozisyon: ${positions.size}  ·  Son işlem: $tradeCount", color = Muted, fontSize = 10.sp)
-                            }
-                        }
-                        Text("AÇIK POZİSYONLAR  ·  ANLIK DEĞER", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Card(Modifier.weight(1.15f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
-                            Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                if (positions.isEmpty()) {
-                                    Text("Henüz açık sanal pozisyon yok.", color = Muted, fontSize = 10.sp)
-                                } else {
-                                    positions.take(5).forEach { p ->
-                                        Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(p.symbol, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                                Text("Adet ${fmt.format(p.qty)}  ·  Fiyat ${fmt.format(p.currentPrice)}", color = Muted, fontSize = 9.sp)
-                                            }
-                                            Column(horizontalAlignment = Alignment.End) {
-                                                Text("${fmt.format(p.marketValue)} USDT", color = Green, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                                Text("P/L ${if (p.unrealizedPnl >= 0) "+" else ""}${fmt.format(p.unrealizedPnl)}", color = if (p.unrealizedPnl >= 0) Green else Color(0xFFFF8B8B), fontSize = 9.sp)
-                                            }
-                                        }
-                                        Divider(color = Color(0xFF293241))
-                                    }
-                                    Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text("AÇIK POZİSYON TOPLAMI", color = White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                        Text("${fmt.format(positionsTotal)} USDT", color = Green, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                        }
-                        Text("SON İŞLEMLER", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Card(Modifier.weight(0.85f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
-                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (trades.isEmpty()) Text("Henüz işlem gerçekleşmedi.", color = Muted, fontSize = 10.sp)
-                                else trades.take(5).forEach { Text(it, color = Muted, fontSize = 10.sp, maxLines = 1) }
-                            }
-                        }
-                        if (lastError.isNotBlank()) Text("SON HATA: $lastError", color = Color(0xFFFFB86B), fontSize = 9.sp, maxLines = 2)
-                    }
-                    else -> {
-                        Text("EN ÇOK İŞLEM GÖREN 100 COIN", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Text("BINANCE SPOT  ·  24 SAATLİK HACME GÖRE  ·  ${prices.size}/100 YÜKLENDİ", color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                        LazyColumn(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            items(prices.take(100)) { coin ->
-                                Card(
-                                    Modifier.fillMaxWidth().height(72.dp),
-                                    colors = CardDefaults.cardColors(containerColor = Panel),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Row(
-                                        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(coin.first, color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                        Column(horizontalAlignment = Alignment.End) {
-                                            Text(coin.second, color = Green, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                            Text("24s hacim  " + coin.third, color = Color(0xFFB7C3D3), fontSize = 9.sp, fontWeight = FontWeight.Medium)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Text("Binance Spot · 24 saatlik USDT hacmine göre ilk 100 · Otomatik yenilenir", color = Muted, fontSize = 8.sp, maxLines = 1)
-                    }
-
+fun FTradeApp() {
+    var splash by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) { delay(1400); splash = false }
+    MaterialTheme(colorScheme = darkColorScheme(primary = Neon, background = Bg, surface = Panel,
+        onPrimary = White, onBackground = White, onSurface = White)) {
+        Box(Modifier.fillMaxSize().background(Bg)) {
+            FTradeScreen()
+            AnimatedVisibility(visible = splash, enter = fadeIn(), exit = fadeOut()) {
+                Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                    Image(painterResource(R.drawable.ftrade_logo_full), contentDescription = "F-TRADE",
+                        modifier = Modifier.fillMaxWidth(0.92f), contentScale = ContentScale.FillWidth)
                 }
             }
         }
@@ -378,11 +296,474 @@ fun FTradeScreen() {
 }
 
 @Composable
+private fun FTradeScreen() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val ui = remember { UiState() }
+    var tab by remember { mutableIntStateOf(2) }
+    var confirmReset by remember { mutableStateOf(false) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    LaunchedEffect(Unit) {
+        while (true) { refresh(ui); delay(15000) }
+    }
+
+    fun action(path: String, after: () -> Unit = {}) {
+        ui.busy = true; ui.actionError = ""
+        scope.launch {
+            try { api(path, "POST"); after(); refresh(ui) }
+            catch (e: Exception) { ui.actionError = e.message ?: "İşlem başarısız" }
+            ui.busy = false
+        }
+    }
+    val onStart = {
+        if (Build.VERSION.SDK_INT >= 33) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        action("/paper/auto/start") { context.startForegroundService(Intent(context, FTradeKeepAliveService::class.java)) }
+    }
+    val onStop = { action("/paper/auto/stop") { context.stopService(Intent(context, FTradeKeepAliveService::class.java)) } }
+
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            containerColor = PanelHi,
+            title = { Text("Sanal hesabı sıfırla", color = White) },
+            text = { Text("Cüzdan 1.000 USDT'ye döner, açık pozisyonlar ve işlem geçmişi silinir. Öğrenme motorunun bildikleri (strateji ağırlıkları ve parametreler) korunur.", color = Muted) },
+            confirmButton = { TextButton(onClick = { confirmReset = false; action("/paper/reset") }) { Text("SIFIRLA", color = Down) } },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("VAZGEÇ", color = NeonSoft) } }
+        )
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = Color.Transparent,
+        bottomBar = { BottomNav(tab) { tab = it } }
+    ) { inner ->
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(BgTop, Bg, Bg))).padding(inner)) {
+            LazyColumn(
+                Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(top = 10.dp, bottom = 16.dp)
+            ) {
+                item { Header(ui.online) }
+                when (tab) {
+                    0 -> summaryTab(ui, onStart, onStop) { confirmReset = true }
+                    1 -> analysisTab(ui) { action("/learning/optimize") }
+                    2 -> portfolioTab(ui)
+                    else -> marketTab(ui)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Header(online: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Image(painterResource(R.drawable.ftrade_icon), contentDescription = "F-TRADE logosu",
+            modifier = Modifier.size(64.dp))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text("F-TRADE", fontSize = 30.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic,
+                letterSpacing = 1.sp,
+                style = TextStyle(brush = Brush.linearGradient(listOf(Color(0xFF3FA9FF), Color(0xFFDDE6F0), Color(0xFFA9B6C6)))))
+            Text("DIGITAL ASSET  /  PAPER TERMINAL", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
+        }
+        val tint = if (online) Up else Warn
+        Row(
+            Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF071A16).copy(alpha = if (online) 1f else 0.3f))
+                .border(1.dp, tint.copy(alpha = 0.6f), RoundedCornerShape(50))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
+            Spacer(Modifier.width(6.dp))
+            Text(if (online) "BAĞLI" else "ÇEVRİMDIŞI", color = White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
+    val items = listOf("ÖZET" to R.drawable.ic_nav_home, "ANALİZ" to R.drawable.ic_nav_pulse,
+                       "PORTFÖY" to R.drawable.ic_nav_portfolio, "PİYASA" to R.drawable.ic_nav_market)
+    Box(Modifier.fillMaxWidth().background(Bg).navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Panel)
+                .border(1.dp, Line, RoundedCornerShape(22.dp)).padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items.forEachIndexed { index, (label, icon) ->
+                val active = index == selected
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                        .then(if (active) Modifier.background(Brush.verticalGradient(listOf(Color(0xFF0D2E57), Color(0xFF081A33))))
+                            .border(1.5.dp, Neon, RoundedCornerShape(16.dp)) else Modifier)
+                        .clickable { onSelect(index) }.padding(vertical = 9.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(painterResource(icon), contentDescription = label, tint = if (active) NeonSoft else Muted,
+                        modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.height(4.dp))
+                    Text(label, color = if (active) NeonSoft else Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ shared pieces
+@Composable
+private fun GlowCard(modifier: Modifier = Modifier, padding: Dp = 14.dp, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier.shadow(10.dp, RoundedCornerShape(16.dp), ambientColor = Neon, spotColor = Neon)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Brush.verticalGradient(listOf(PanelHi, Panel)))
+            .border(1.dp, Brush.linearGradient(listOf(Neon.copy(alpha = 0.7f), Line, Neon.copy(alpha = 0.35f))), RoundedCornerShape(16.dp))
+            .padding(padding),
+        content = content
+    )
+}
+
+@Composable
+private fun SectionTitle(text: String, icon: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+        Icon(painterResource(icon), contentDescription = null, tint = NeonSoft, modifier = Modifier.size(26.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(text, color = White, fontSize = 18.sp, fontWeight = FontWeight.Black)
+    }
+}
+
+@Composable
+private fun TotalBar(label: String, value: String, icon: Int) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .background(Brush.horizontalGradient(listOf(Color(0xFF0A2243), Color(0xFF07152A))))
+            .border(1.dp, Neon.copy(alpha = 0.8f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = NeonSoft, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(label, color = White, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Text(value, color = NeonSoft, fontSize = 18.sp, fontWeight = FontWeight.Black)
+    }
+}
+
+@Composable
+private fun CoinBadge(symbol: String, size: Dp = 30.dp) {
+    val palette = listOf(Color(0xFF2F6BFF), Color(0xFF11B5C8), Color(0xFF76B900), Color(0xFF7B5CFF),
+                         Color(0xFFF0B90B), Color(0xFFE8418C), Color(0xFF00A3FF), Color(0xFFFF7A1A))
+    val color = palette[abs(symbol.hashCode()) % palette.size]
+    Box(Modifier.size(size).clip(CircleShape).background(Brush.radialGradient(listOf(color, color.copy(alpha = 0.55f)))),
+        contentAlignment = Alignment.Center) {
+        Text(symbol.take(1), color = Color.White, fontSize = (size.value * 0.45f).sp, fontWeight = FontWeight.Black)
+    }
+}
+
+@Composable
+private fun PnlChip(value: Double, pct: Double) {
+    val c = pnlColor(value)
+    Column(
+        Modifier.clip(RoundedCornerShape(8.dp)).background(c.copy(alpha = 0.16f))
+            .border(1.dp, c.copy(alpha = 0.55f), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(signed(value), color = c, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(signed(pct) + "%", color = c.copy(alpha = 0.9f), fontSize = 9.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun SideChip(side: String) {
+    val c = if (side == "BUY") Up else Down
+    Box(Modifier.width(46.dp).clip(RoundedCornerShape(8.dp)).background(c.copy(alpha = 0.14f))
+        .border(1.dp, c.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(vertical = 4.dp),
+        contentAlignment = Alignment.Center) {
+        Text(side, color = c, fontSize = 11.sp, fontWeight = FontWeight.Black)
+    }
+}
+
+@Composable
+private fun KeyValue(label: String, value: String, color: Color = White) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1)
+        Text(value, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun Sparkline(points: List<Double>, modifier: Modifier) {
+    if (points.size < 2) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Text("Bakiye eğrisi ilk döngülerden sonra çizilir", color = Muted, fontSize = 10.sp)
+        }
+        return
+    }
+    val min = points.min(); val max = points.max(); val span = (max - min).takeIf { it > 1e-9 } ?: 1.0
+    val color = pnlColor(points.last() - START_BALANCE)
+    Canvas(modifier) {
+        val path = Path()
+        points.forEachIndexed { i, v ->
+            val x = size.width * i / (points.size - 1)
+            val y = size.height - ((v - min) / span * size.height).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        val fill = Path().apply { addPath(path); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
+        drawPath(fill, Brush.verticalGradient(listOf(color.copy(alpha = 0.35f), Color.Transparent)))
+        drawPath(path, color, style = Stroke(width = 2.5.dp.toPx()))
+        val baseY = size.height - ((START_BALANCE - min) / span * size.height).toFloat()
+        if (baseY in 0f..size.height) drawLine(Muted.copy(alpha = 0.4f), Offset(0f, baseY), Offset(size.width, baseY), 1f)
+    }
+}
+
+// ------------------------------------------------------------------ PORTFÖY
+private fun androidx.compose.foundation.lazy.LazyListScope.portfolioTab(ui: UiState) {
+    item { SectionTitle("PORTFÖY  ·  SANAL HESAP", R.drawable.ic_nav_portfolio) }
+    item {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlowCard(Modifier.weight(1.1f).fillMaxHeight()) {
+                Text("TOPLAM NAKİT (VARLIK)", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("${fmt2(ui.cash)} USDT", color = White, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                Spacer(Modifier.height(4.dp))
+                Text("Başlangıç: ${fmt2(START_BALANCE)} USDT", color = Muted, fontSize = 10.sp)
+                Spacer(Modifier.height(6.dp))
+                val pct = ui.totalPnl / START_BALANCE * 100
+                Text("${if (ui.totalPnl >= 0) "▲" else "▼"} ${signed(ui.totalPnl)} USDT (${signed(pct)}%)",
+                    color = pnlColor(ui.totalPnl), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("toplam portföy getirisi", color = Muted, fontSize = 9.sp)
+            }
+            GlowCard(Modifier.weight(1f).fillMaxHeight()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(R.drawable.ic_coins), null, tint = NeonSoft, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Column {
+                        Text("PORTFÖY DEĞERİ", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        Text("${fmt2(ui.equity)} USDT", color = NeonSoft, fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Line)
+                KeyValue("Açık Pozisyon:", ui.positions.size.toString())
+                KeyValue("İşlem Sayısı:", ui.tradeCount.toString())
+                KeyValue("Gerçekleşen P/L:", "${signed(ui.realized)} USDT", pnlColor(ui.realized))
+                KeyValue("Açık P/L:", "${signed(ui.openPnl)} USDT", pnlColor(ui.openPnl))
+            }
+        }
+    }
+    item { SectionTitle("AÇIK POZİSYONLAR (${ui.positions.size})", R.drawable.ic_target) }
+    item {
+        GlowCard(padding = 8.dp) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)) {
+                listOf("COIN" to 1.25f, "ADET" to 0.9f, "ALIŞ" to 0.95f, "ANLIK" to 0.95f, "DEĞER" to 0.9f, "P/L" to 1.05f).forEach { (t, w) ->
+                    Text(t, color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(w),
+                        textAlign = if (t == "COIN") TextAlign.Start else TextAlign.Center)
+                }
+            }
+            HorizontalDivider(color = Line)
+            if (ui.positions.isEmpty()) {
+                Text("Henüz açık sanal pozisyon yok. Motor yalnızca strateji konseyi onay verince alım yapar.",
+                    color = Muted, fontSize = 11.sp, modifier = Modifier.padding(10.dp))
+            }
+            ui.positions.forEach { p ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1.25f), verticalAlignment = Alignment.CenterVertically) {
+                        CoinBadge(p.symbol, 26.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(p.symbol, color = White, fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Cell(qty(p.qty), 0.9f)
+                    Cell(price(p.entry), 0.95f)
+                    Cell(price(p.current), 0.95f, if (p.current >= p.entry) Up else Down)
+                    Cell(fmt2(p.value), 0.9f, White, FontWeight.Bold)
+                    Box(Modifier.weight(1.05f), contentAlignment = Alignment.Center) { PnlChip(p.pnl, p.pnlPct) }
+                }
+                HorizontalDivider(color = Line.copy(alpha = 0.6f))
+            }
+            Spacer(Modifier.height(8.dp))
+            TotalBar("Açık Pozisyon Toplam Değeri", "${fmt2(ui.positionsValue)} USDT", R.drawable.ic_coins)
+        }
+    }
+    item { SectionTitle("SON İŞLEMLER (${ui.trades.size})", R.drawable.ic_history) }
+    item {
+        GlowCard(padding = 8.dp) {
+            if (ui.trades.isEmpty()) Text("Henüz işlem gerçekleşmedi.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(10.dp))
+            ui.trades.take(12).forEach { t ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SideChip(t.side)
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(t.symbol, color = White, fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                        if (t.side == "SELL") Text("${exitTr(t.reason)} · ${signed(t.pnl)} USDT", color = pnlColor(t.pnl), fontSize = 9.sp, maxLines = 1)
+                    }
+                    Text(qty(t.qty), color = White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(62.dp), textAlign = TextAlign.End)
+                    Text("@ ${price(t.price)}", color = Muted, fontSize = 10.sp, modifier = Modifier.width(92.dp), textAlign = TextAlign.End, maxLines = 1)
+                    Text(clock(t.ts), color = Muted, fontSize = 10.sp, modifier = Modifier.width(58.dp), textAlign = TextAlign.End)
+                }
+                HorizontalDivider(color = Line.copy(alpha = 0.6f))
+            }
+            Spacer(Modifier.height(8.dp))
+            val bought = ui.trades.filter { it.side == "BUY" }.sumOf { it.qty * it.price }
+            TotalBar("Alım Toplamı (son 50 işlem)", "${fmt2(bought)} USDT", R.drawable.ic_coins)
+        }
+    }
+    if (ui.lastError.isNotBlank()) item { Text("SON HATA: ${ui.lastError}", color = Warn, fontSize = 10.sp) }
+}
+
+@Composable
+private fun RowScope.Cell(text: String, weight: Float, color: Color = White, weightFont: FontWeight = FontWeight.Medium) {
+    Text(text, color = color, fontSize = 11.sp, fontWeight = weightFont, modifier = Modifier.weight(weight),
+        textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+// ------------------------------------------------------------------ ÖZET
+private fun androidx.compose.foundation.lazy.LazyListScope.summaryTab(ui: UiState, onStart: () -> Unit, onStop: () -> Unit, onReset: () -> Unit) {
+    item { SectionTitle("ÖZET  ·  KOMUTA MERKEZİ", R.drawable.ic_nav_home) }
+    item {
+        GlowCard {
+            Text("TOPLAM PORTFÖY DEĞERİ", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("${fmt2(ui.equity)} USDT", color = White, fontSize = 30.sp, fontWeight = FontWeight.Black)
+            Text("${signed(ui.totalPnl)} USDT  (${signed(ui.totalPnl / START_BALANCE * 100)}%)  ·  başlangıç 1,000 USDT",
+                color = pnlColor(ui.totalPnl), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Sparkline(ui.equityCurve, Modifier.fillMaxWidth().height(70.dp))
+        }
+    }
+    item {
+        GlowCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("OTONOM MOTOR", color = White, fontSize = 14.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+                Text(if (ui.autoEnabled) "● ÇALIŞIYOR" else "● DURDU", color = if (ui.autoEnabled) Up else Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("Her 60 sn'de 100 pariteyi tarar, 4 stratejiyi oylatır, öğrendiği ağırlıklarla karar verir; 6 saatte bir kendini yeniden optimize eder.",
+                color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
+            if (ui.halted) {
+                Spacer(Modifier.height(6.dp))
+                Text(if (ui.haltReason == "drawdown") "Koruma modu: %10 düşüş sonrası 6 saat yeni alım yok" else "Koruma modu: günlük %3 zarar sınırı doldu, yarın devam",
+                    color = Warn, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onStart, enabled = ui.online && !ui.busy && !ui.autoEnabled,
+                    modifier = Modifier.weight(1f).height(44.dp), shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = White)) { Text("BAŞLAT", fontWeight = FontWeight.Black) }
+                OutlinedButton(onClick = onStop, enabled = ui.online && !ui.busy && ui.autoEnabled,
+                    modifier = Modifier.weight(1f).height(44.dp), shape = RoundedCornerShape(12.dp)) { Text("DURDUR", color = White, fontWeight = FontWeight.Black) }
+            }
+            TextButton(onClick = onReset, enabled = ui.online && !ui.busy) { Text("Sanal hesabı sıfırla (öğrenme korunur)", color = Muted, fontSize = 11.sp) }
+            Text(ui.status, color = Muted, fontSize = 10.sp, maxLines = 3)
+            if (ui.actionError.isNotBlank()) Text(ui.actionError, color = Warn, fontSize = 10.sp, maxLines = 3)
+        }
+    }
+    item {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MiniStat("SON TARAMA", ui.lastCycle, Modifier.weight(1f))
+            MiniStat("KAZANMA", ui.winRate?.let { "%" + fmt2(it * 100) } ?: "—", Modifier.weight(1f))
+            MiniStat("KAPANAN", ui.closedTrades.toString(), Modifier.weight(1f))
+            MiniStat("RİSK ÇARPANI", "x" + fmt2(ui.riskMult), Modifier.weight(1f))
+        }
+    }
+    item {
+        GlowCard {
+            Text("SİNYAL ADAYLARI", color = White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+            Spacer(Modifier.height(4.dp))
+            Text(if (ui.candidates.isEmpty()) "Şu anda onaylı alım adayı yok — motor zorla işlem açmaz." else ui.candidates.joinToString("  ·  "),
+                color = if (ui.candidates.isEmpty()) Muted else Up, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text("Piyasa rejimi: " + when (ui.regime) { "risk_on" -> "Risk iştahı yüksek"; "risk_off" -> "Riskten kaçış (BTC zayıf, eşik yükseltildi)"; else -> "Nötr" },
+                color = NeonSoft, fontSize = 11.sp)
+            Text("Komisyon ödenen: ${fmt2(ui.fees)} USDT", color = Muted, fontSize = 10.sp)
+            Spacer(Modifier.height(6.dp))
+            Text("Güvenlik: yalnızca sanal işlem. Gerçek Binance emri gönderilmez, API anahtarı istenmez.", color = Muted, fontSize = 10.sp)
+        }
+    }
+}
+
+@Composable
 private fun MiniStat(title: String, value: String, modifier: Modifier = Modifier) {
-    Card(modifier, colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(12.dp)) {
-        Column(Modifier.fillMaxWidth().padding(9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, color = Muted, fontSize = 8.sp, maxLines = 1)
-            Text(value, color = White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    GlowCard(modifier, padding = 9.dp) {
+        Text(title, color = Muted, fontSize = 8.sp, maxLines = 1, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(3.dp))
+        Text(value, color = White, fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1)
+    }
+}
+
+// ------------------------------------------------------------------ ANALİZ
+private fun androidx.compose.foundation.lazy.LazyListScope.analysisTab(ui: UiState, onOptimize: () -> Unit) {
+    item { SectionTitle("ÖĞRENME MOTORU  ·  NESİL ${ui.generation}", R.drawable.ic_brain) }
+    item {
+        GlowCard {
+            Text(ui.params, color = NeonSoft, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            ui.strategies.forEach { s ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(s.label, color = White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("ağırlık " + fmt2(s.weight), color = if (s.weight >= 1) Up else Warn, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                }
+                Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(6.dp).clip(RoundedCornerShape(3.dp)).background(Line)) {
+                    Box(Modifier.fillMaxWidth((s.weight / 2.5).toFloat().coerceIn(0.02f, 1f)).fillMaxHeight()
+                        .background(Brush.horizontalGradient(listOf(Neon, if (s.weight >= 1) Up else Warn))))
+                }
+                Text("Canlı: ${s.trades} işlem" + (s.winRate?.let { " · kazanma %${fmt2(it * 100)}" } ?: "") +
+                        (s.expectancy?.let { " · ${fmt2(it)}R/işlem" } ?: "") + " · backtest: ${s.btTrades} işlem",
+                    color = Muted, fontSize = 9.sp)
+                Spacer(Modifier.height(8.dp))
+            }
+            HorizontalDivider(color = Line)
+            Spacer(Modifier.height(6.dp))
+            Text("Son optimizasyon", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            Text(ui.optimizerNote, color = White, fontSize = 10.sp, lineHeight = 14.sp)
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onOptimize, enabled = ui.online && !ui.busy && !ui.optimizing,
+                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Text(if (ui.optimizing) "OPTİMİZE EDİLİYOR…" else "ŞİMDİ KENDİNİ OPTİMİZE ET", color = NeonSoft, fontWeight = FontWeight.Black, fontSize = 12.sp)
+            }
+            if (ui.actionError.isNotBlank()) Text(ui.actionError, color = Warn, fontSize = 10.sp, maxLines = 3)
+        }
+    }
+    item { SectionTitle("ANALİZ MASASI  ·  8 MODÜL", R.drawable.ic_nav_pulse) }
+    val agents = ui.agents.ifEmpty { listOf(AgentView("SCANNER", "WAITING", "Veri bekleniyor")) }
+    items(agents.chunked(2)) { pair ->
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            pair.forEach { a ->
+                GlowCard(Modifier.weight(1f).fillMaxHeight(), padding = 10.dp) {
+                    Text(a.name, color = NeonSoft, fontWeight = FontWeight.Black, fontSize = 11.sp, maxLines = 1)
+                    Text(a.state, color = Up, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Spacer(Modifier.height(4.dp))
+                    Text(a.detail, color = Muted, fontSize = 10.sp, lineHeight = 13.sp)
+                }
+            }
+            if (pair.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+    item {
+        GlowCard {
+            Text("EN YÜKSEK PUANLI PARİTELER", color = White, fontSize = 12.sp, fontWeight = FontWeight.Black)
+            Spacer(Modifier.height(4.dp))
+            if (ui.diagnostics.isEmpty()) Text("Motor başlatıldığında ilk taramadan sonra görünür.", color = Muted, fontSize = 10.sp)
+            ui.diagnostics.forEach { Text(it, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ PİYASA
+private fun androidx.compose.foundation.lazy.LazyListScope.marketTab(ui: UiState) {
+    item { SectionTitle("PİYASA  ·  EN HACİMLİ ${ui.coins.size}", R.drawable.ic_nav_market) }
+    item { Text("BINANCE SPOT · 24 SAATLİK USDT HACMİNE GÖRE · OTOMATİK YENİLENİR", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
+    items(ui.coins) { coin ->
+        GlowCard(padding = 10.dp) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CoinBadge(coin.symbol)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(coin.symbol, color = White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                    Text("24s hacim $" + fmt2(coin.volume / 1_000_000.0) + "M", color = Muted, fontSize = 10.sp)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("$" + price(coin.price), color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(signed(coin.change) + "%", color = pnlColor(coin.change), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }

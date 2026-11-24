@@ -1,3 +1,4 @@
 <resources>
-    <color name="ftrade_icon_background">#07131F</color>
+    <color name="ftrade_icon_background">#040E1E</color>
+    <color name="ftrade_black">#000000</color>
 </resources>

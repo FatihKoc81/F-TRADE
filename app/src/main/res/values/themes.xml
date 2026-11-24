@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.FTrade" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ftrade_black</item>
+        <item name="android:statusBarColor">@color/ftrade_black</item>
+        <item name="android:navigationBarColor">@color/ftrade_black</item>
+    </style>
+</resources>
