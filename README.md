@@ -9,12 +9,24 @@ AI-assisted cryptocurrency paper-trading platform. This repository is independen
 - Simulated wallet, fees, slippage, stop-loss/take-profit and trade journal.
 - OpenAI integration is optional and must not be used to authorize or submit trades.
 
+## Run on Android with Termux
+After pulling the latest changes in `~/F-TRADE`, start the local API with one command:
+
+```bash
+cd ~/F-TRADE
+bash scripts/start-termux.sh
+```
+
+The launcher installs the pinned dependencies, checks Python syntax, starts Uvicorn on
+`127.0.0.1:8000`, and verifies `/health`. If startup fails, it prints the last 80 lines
+from `ftrade.log`. Keep Termux available while using the Android app.
+
 ## Run locally
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn app.main:app --reload
+uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 Open http://127.0.0.1:8000/health
