@@ -42,3 +42,23 @@ Copy `.env.example` to `.env`. Never commit secrets. The app does not need an Op
 5. Risk limits and persistent paper-trade journal.
 
 Real-money trading is intentionally absent from this release.
+
+## Optional multi-agent AI review (free-only)
+The AI analyst team is opt-in and does not control paper orders or connect to a live exchange.
+It adds five on-demand specialist reviews: trend, momentum, strategy, risk, and consensus.
+
+Set these server environment variables (never commit the API key):
+- `FTRADE_AI_ENABLED=true`
+- `OPENROUTER_API_KEY=<your key>`
+- `FTRADE_AI_MODEL=openrouter/free`
+
+The model client rejects paid model IDs. You may override a specialist model only with
+`openrouter/free` or a model ID ending in `:free`. OpenRouter free-model quotas apply.
+
+After a paper scan has populated the symbol analysis, call:
+- `GET /agents/ai/status` to check configuration
+- `POST /agents/ai/analyze/BTCUSDT` to request a five-agent review
+
+The five model calls are on-demand only; they are not made for every symbol in the
+background scan. Results are advisory, do not change the deterministic strategy, and
+cannot submit exchange orders. Live trading remains disabled.
