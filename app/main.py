@@ -134,7 +134,7 @@ async def agents_status():
         "diagnostics": diagnostics,
         "scan_universe": 100, "scan_interval_seconds": 60,
         "scan_failures": failures,
-        "signal_policy": "BUY requires score >= 6/7 and bullish EMA50/200 regime; no forced trades"
+        "signal_policy": "TEMPORARY: BUY requires score >= 2/7 and bullish EMA50/200 regime; max 5 open positions; no forced trades"
     }
 
 @app.get("/")
