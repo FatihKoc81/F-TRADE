@@ -2,7 +2,7 @@ import asyncio
 import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
-from app.paper import auto_loop, engine, SYMBOLS, analyze
+from app.paper import auto_loop, engine, SYMBOLS, analyze, top_volume_symbols
 
 
 @asynccontextmanager
@@ -44,38 +44,17 @@ async def ticker(symbol: str):
 
 @app.get("/market/top")
 async def top_market():
-    # Binance Spot 24h quote volume ranking, limited to USDT markets.
-    excluded = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE", "USDS"}
     try:
-        async with httpx.AsyncClient(timeout=20) as client:
-            response = await client.get("https://api.binance.com/api/v3/ticker/24hr")
-            response.raise_for_status()
-            rows = response.json()
+        async with httpx.AsyncClient(timeout=25) as client:
+            ranked = await top_volume_symbols(client, 21)
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail="Binance 24 saatlik piyasa verisi alınamadı") from exc
-
-    ranked = []
-    for row in rows:
-        symbol = str(row.get("symbol", ""))
-        if not symbol.endswith("USDT"):
-            continue
-        base = symbol[:-4]
-        if base in excluded or base.endswith(("UP", "DOWN", "BULL", "BEAR")):
-            continue
-        try:
-            price = float(row.get("lastPrice", 0))
-            volume = float(row.get("quoteVolume", 0))
-        except (TypeError, ValueError):
-            continue
-        if price > 0 and volume > 0:
-            ranked.append({"symbol": symbol, "price": price, "quote_volume_usdt": volume})
-    ranked.sort(key=lambda item: item["quote_volume_usdt"], reverse=True)
-    return {"source": "Binance Spot 24h quote volume", "count": min(21, len(ranked)), "items": ranked[:21]}
+    return {"source": "Binance Spot 24h quote volume", "count": len(ranked), "items": ranked}
 
 @app.get("/paper/config")
 async def paper_config():
     return {"initial_balance_usdt": 1000, "strategy": "balanced_multi_factor",
-            "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"],
+            "symbols": "dynamic_top_21_by_24h_quote_volume", "scan_interval_seconds": 60,
             "interval": "5m", "live_trading_enabled": False}
 
 
@@ -117,11 +96,20 @@ async def run_paper_once():
 @app.get("/agents/status")
 async def agents_status():
     # Transparent strategy modules based only on Binance spot market data.
-    async with httpx.AsyncClient(timeout=20) as client:
-        results = await asyncio.gather(*(engine.candles(client, symbol) for symbol in SYMBOLS), return_exceptions=True)
+    failures = []
+    async with httpx.AsyncClient(timeout=25) as client:
+        try:
+            ranked = await top_volume_symbols(client, 21)
+            symbols = [item["symbol"] for item in ranked] or list(SYMBOLS)
+        except Exception as exc:
+            failures.append(str(exc)[:160])
+            symbols = list(SYMBOLS)
+        results = await asyncio.gather(*(engine.candles(client, symbol) for symbol in symbols), return_exceptions=True)
     market = {}
-    for symbol, rows in zip(SYMBOLS, results):
-        if not isinstance(rows, Exception) and rows:
+    for symbol, rows in zip(symbols, results):
+        if isinstance(rows, Exception):
+            failures.append(f"{symbol}: {str(rows)[:100]}")
+        elif rows:
             market[symbol] = analyze(rows)
     ready = len(market)
     candidates = [s for s, a in market.items() if a.get("signal") == "BUY"]
@@ -129,7 +117,7 @@ async def agents_status():
     status = engine.status()
     risk = status["risk"]
     agents = [
-        {"id":"scanner","name":"SCANNER","state":"WATCHING" if ready else "WAITING","detail":f"{ready}/{len(SYMBOLS)} parite tarandı; {len(candidates)} aday"},
+        {"id":"scanner","name":"SCANNER","state":"WATCHING" if ready else "WAITING","detail":f"{ready}/21 parite tarandı; {len(candidates)} aday"},
         {"id":"integrity","name":"MARKET CHECK","state":"PASS" if ready == len(SYMBOLS) else "PARTIAL","detail":"Binance Spot verisi ve mum geçmişi kontrolü"},
         {"id":"signals","name":"SIGNAL ANALYST","state":"ACTIVE" if ready else "WAITING","detail":"EMA, MACD, RSI, ATR ve hacim teyidi"},
         {"id":"momentum","name":"MOMENTUM","state":"ACTIVE" if ready else "WAITING","detail":"Trend ve momentum göstergeleri"},
@@ -157,7 +145,7 @@ async def agents_status():
         "signals": market,
         "candidates": candidates,
         "diagnostics": diagnostics,
-        "signal_policy": "BUY requires score >= 6/7 and bullish EMA50/200 regime; no forced trades"
+        "scan_universe": 21, "scan_interval_seconds": 60, "scan_failures": failures,\n        "signal_policy": "BUY requires score >= 6/7 and bullish EMA50/200 regime; no forced trades"
     }
 
 @app.get("/")
