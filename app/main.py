@@ -46,7 +46,7 @@ async def ticker(symbol: str):
 async def top_market():
     try:
         async with httpx.AsyncClient(timeout=25) as client:
-            ranked = await top_volume_symbols(client, 21)
+            ranked = await top_volume_symbols(client, 100)
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail="Binance 24 saatlik piyasa verisi alınamadı") from exc
     return {"source": "Binance Spot 24h quote volume", "count": len(ranked), "items": ranked}
@@ -99,12 +99,13 @@ async def agents_status():
     failures = []
     async with httpx.AsyncClient(timeout=25) as client:
         try:
-            ranked = await top_volume_symbols(client, 21)
+            ranked = await top_volume_symbols(client, 100)
             symbols = [item["symbol"] for item in ranked] or list(SYMBOLS)
         except Exception as exc:
             failures.append(str(exc)[:160])
             symbols = list(SYMBOLS)
-        results = await asyncio.gather(*(engine.candles(client, symbol) for symbol in symbols), return_exceptions=True)
+        semaphore = asyncio.Semaphore(12)
+        results = await asyncio.gather(*(engine.candles_limited(client, symbol, semaphore) for symbol in symbols), return_exceptions=True)
     market = {}
     for symbol, rows in zip(symbols, results):
         if isinstance(rows, Exception):
@@ -117,8 +118,8 @@ async def agents_status():
     status = engine.status()
     risk = status["risk"]
     agents = [
-        {"id":"scanner","name":"SCANNER","state":"WATCHING" if ready else "WAITING","detail":f"{ready}/21 parite tarandı; {len(candidates)} aday"},
-        {"id":"integrity","name":"MARKET CHECK","state":"PASS" if ready == len(SYMBOLS) else "PARTIAL","detail":"Binance Spot verisi ve mum geçmişi kontrolü"},
+        {"id":"scanner","name":"SCANNER","state":"WATCHING" if ready else "WAITING","detail":f"{ready}/100 parite tarandı; {len(candidates)} aday"},
+        {"id":"integrity","name":"MARKET CHECK","state":"PASS" if ready == len(symbols) else "PARTIAL","detail":"Binance Spot verisi ve mum geçmişi kontrolü"},
         {"id":"signals","name":"SIGNAL ANALYST","state":"ACTIVE" if ready else "WAITING","detail":"EMA, MACD, RSI, ATR ve hacim teyidi"},
         {"id":"momentum","name":"MOMENTUM","state":"ACTIVE" if ready else "WAITING","detail":"Trend ve momentum göstergeleri"},
         {"id":"volume","name":"VOLUME RADAR","state":"ACTIVE" if ready else "WAITING","detail":"5 dakikalık hacim oranı; zincir üstü cüzdan takibi yok"},
@@ -145,7 +146,7 @@ async def agents_status():
         "signals": market,
         "candidates": candidates,
         "diagnostics": diagnostics,
-        "scan_universe": 21, "scan_interval_seconds": 60, "scan_failures": failures,\n        "signal_policy": "BUY requires score >= 6/7 and bullish EMA50/200 regime; no forced trades"
+        "scan_universe": 100, "scan_interval_seconds": 60, "scan_failures": failures,\n        "signal_policy": "BUY requires score >= 6/7 and bullish EMA50/200 regime; no forced trades"
     }
 
 @app.get("/")
