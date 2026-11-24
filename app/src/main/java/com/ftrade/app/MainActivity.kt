@@ -298,25 +298,25 @@ fun FTradeScreen() {
                     }
                     else -> {
                         Text("EN ÇOK İŞLEM GÖREN 100 COIN", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Text("BINANCE SPOT  ·  24 SAATLİK HACME GÖRE", color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        Text("BINANCE SPOT  ·  24 SAATLİK HACME GÖRE  ·  ${prices.size}/100 YÜKLENDİ", color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                         LazyColumn(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             items(prices.take(100)) { coin ->
                                 Card(
-                                    Modifier.fillMaxWidth().height(58.dp),
+                                    Modifier.fillMaxWidth().height(72.dp),
                                     colors = CardDefaults.cardColors(containerColor = Panel),
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
                                     Row(
-                                        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
+                                        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 7.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(coin.first, color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                                         Column(horizontalAlignment = Alignment.End) {
-                                            Text(coin.second, color = Green, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                            Text("24s hacim  " + coin.third, color = Muted, fontSize = 8.sp)
+                                            Text(coin.second, color = Green, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                            Text("24s hacim  " + coin.third, color = Color(0xFFB7C3D3), fontSize = 9.sp, fontWeight = FontWeight.Medium)
                                         }
                                     }
                                 }
