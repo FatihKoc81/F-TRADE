@@ -11,7 +11,7 @@ import httpx
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
 EXCLUDED_BASES = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE", "USDS"}
 
-async def top_volume_symbols(client, limit=21):
+async def top_volume_symbols(client, limit=100):
     response = await client.get("https://api.binance.com/api/v3/ticker/24hr")
     response.raise_for_status()
     ranked = []
@@ -228,6 +228,10 @@ class PaperEngine:
         self.store = Store()
         self.lock = asyncio.Lock()
 
+    async def candles_limited(self, client, symbol, semaphore):
+        async with semaphore:
+            return await self.candles(client, symbol)
+
     async def candles(self, client, symbol):
         response = await client.get("https://api.binance.com/api/v3/klines",
             params={"symbol": symbol, "interval": INTERVAL, "limit": 250})
@@ -252,13 +256,14 @@ class PaperEngine:
             failures = []
             async with httpx.AsyncClient(timeout=25) as client:
                 try:
-                    ranked = await top_volume_symbols(client, 21)
+                    ranked = await top_volume_symbols(client, 100)
                     symbols = [item["symbol"] for item in ranked] or list(SYMBOLS)
                 except Exception as exc:
                     failures.append(f"24h volume ranking: {str(exc)[:100]}")
                     symbols = list(SYMBOLS)
-                fetched = await asyncio.gather(
-                    *(self.candles(client, symbol) for symbol in symbols),
+                semaphore = asyncio.Semaphore(12)
+            fetched = await asyncio.gather(
+                    *(self.candles_limited(client, symbol, semaphore) for symbol in symbols),
                     return_exceptions=True
                 )
             for symbol, rows in zip(symbols, fetched):
@@ -335,7 +340,7 @@ class PaperEngine:
             "last_cycle": state["last_cycle"], "last_error": state["last_error"],
             "risk": {"risk_per_trade": RISK_FRACTION, "max_daily_loss": MAX_DAILY_LOSS,
                      "max_drawdown": MAX_DRAWDOWN, "max_positions": MAX_POSITIONS},
-            "scan_universe": 21, "scan_interval_seconds": 60,\n            "strategy": {"name": "balanced_multi_factor",
+            "scan_universe": 100, "scan_interval_seconds": 60,\n            "strategy": {"name": "balanced_multi_factor",
                 "features": ["EMA20/50", "EMA50/200 market regime", "MACD",
                     "RSI14", "ATR14 volatility filter", "volume confirmation"],
                 "stop": "2.2 x ATR", "take_profit": "2R",
