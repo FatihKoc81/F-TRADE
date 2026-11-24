@@ -206,3 +206,25 @@ def test_risk_manager_vetoes_pumped_coin_and_ceo_logs_buys(tmp_path):
     assert engine.decisions[0]["by"] == "GENEL MÜDÜR" and engine.decisions[0]["action"] == "BUY"
     org = engine.organization()
     assert len(org["managers"]) == 5 and org["decisions"]
+
+
+def test_single_weak_bot_is_not_enough():
+    up = breakout_candles()
+    only_breakout = {s: (1.0 if s == "breakout" else 0.0) for s in brain.STRATEGIES}
+    result = brain.evaluate(up, only_breakout, {**brain.DEFAULT_PARAMS, "threshold": 0.5})
+    assert set(result["strategies"]) == {"breakout"}
+    if result["score"] < 0.5 * brain.SOLO_FACTOR:
+        assert result["signal"] == "WAIT" and result["reason"].startswith("solo:")
+    assert brain.confirmed(2, 1.0, 0.9) and not brain.confirmed(1, 1.0, 0.9)
+    assert brain.confirmed(1, 1.2, 0.9)
+
+
+def test_interval_change_restarts_learning_but_keeps_wallet(tmp_path):
+    path = str(tmp_path / "paper.sqlite3")
+    store = Store(path)
+    with store.connect() as db:
+        db.execute("UPDATE strategy_stats SET n=7 WHERE name='trend'")
+        db.execute("UPDATE state SET cash=777, interval='5m'")
+    store = Store(path)
+    assert store.strategy_stats()["trend"]["n"] == 0
+    assert store.state()["cash"] == 777 and store.state()["interval"] == "15m"

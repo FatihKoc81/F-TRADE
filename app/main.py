@@ -6,7 +6,7 @@ import re
 import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
-from app.paper import auto_loop, engine, SYMBOLS, top_volume_symbols
+from app.paper import auto_loop, engine, SYMBOLS, INTERVAL, top_volume_symbols
 from app import brain
 
 
@@ -22,7 +22,7 @@ async def lifespan(app: FastAPI):
         pass
 
 
-app = FastAPI(title="F-TRADE", version="1.6.0",
+app = FastAPI(title="F-TRADE", version="1.6.1",
               description="Research and paper trading only. Live orders disabled.",
               lifespan=lifespan)
 
@@ -88,7 +88,7 @@ async def paper_config():
     return {"initial_balance_usdt": 1000, "strategy": "adaptive_ensemble",
             "strategies": list(brain.STRATEGIES), "params": engine.store.params(),
             "symbols": "dynamic_top_100_by_24h_quote_volume", "scan_interval_seconds": 60,
-            "optimize_interval_seconds": 6 * 3600, "interval": "5m",
+            "optimize_interval_seconds": 6 * 3600, "interval": INTERVAL,
             "live_trading_enabled": False}
 
 

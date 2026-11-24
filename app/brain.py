@@ -36,8 +36,14 @@ PARAM_GRID = {
 }
 PRIOR_TRADES = 8          # Bayesian shrinkage: a strategy needs evidence to gain weight.
 WEIGHT_MIN, WEIGHT_MAX = 0.25, 2.5
-MAX_HOLD_BARS = 72        # 6 hours on 5m candles
-MIN_TARGET_PCT = 0.008    # target must clear round-trip fees + slippage several times
+MAX_HOLD_BARS = 48        # 12 hours on 15m candles
+MIN_TARGET_PCT = 0.012    # target must clear round-trip fees + slippage several times
+SOLO_FACTOR = 1.3         # a single bot needs 30% more score than a confluence of 2+ bots
+
+
+def confirmed(n_bots, score, threshold):
+    """Confluence rule: two or more bots agreeing, or one exceptionally strong bot."""
+    return score >= threshold and (n_bots >= 2 or score >= threshold * SOLO_FACTOR)
 
 
 # ---------------------------------------------------------------- indicator series
@@ -256,8 +262,10 @@ def evaluate(candles, weights, params, regime="neutral", f=None, i=None, thresho
     if not contributions:
         return {**base, "signal": "WAIT", "reason": "no_setup"}
     reason = "+".join(sorted(contributions, key=contributions.get, reverse=True))
-    if score >= threshold:
+    if confirmed(len(contributions), score, threshold):
         return {**base, "signal": "BUY", "reason": reason}
+    if score >= threshold:
+        return {**base, "signal": "WAIT", "reason": "solo:" + reason}
     return {**base, "signal": "WAIT", "reason": "weak:" + reason}
 
 
@@ -340,8 +348,9 @@ def _simulate(f, conv_rows, n_bars, start, end, weights, params, only=None):
             score = conv.get(only, 0.0)
             fire = score > 0
         else:
-            score = sum(conv[s] * weights.get(s, 1.0) for s in STRATEGIES)
-            fire = score >= params["threshold"]
+            votes = [conv[s] * weights.get(s, 1.0) for s in STRATEGIES if conv[s] > 0 and weights.get(s, 1.0) > 0]
+            score = sum(votes)
+            fire = confirmed(len(votes), score, params["threshold"])
         if not fire or i + 1 >= n_bars:
             continue
         vol, close = f["atr"][i], f["close"][i]

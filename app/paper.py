@@ -17,7 +17,8 @@ SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
 EXCLUDED_BASES = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE", "USDS", "EUR",
                   "AEUR", "EURI", "XUSD", "USD1", "BFUSD", "PAXG"}
 BINANCE = "https://api.binance.com"
-INTERVAL = "5m"
+INTERVAL = "15m"
+BAR_MS = 15 * 60 * 1000
 START_BALANCE = 1000.0
 MAX_POSITIONS = 5
 RISK_FRACTION = 0.006         # equity risked per trade at full confidence
@@ -111,7 +112,7 @@ class Store:
             for name, ddl in (("risk_mult", "REAL NOT NULL DEFAULT 1.0"),
                               ("halted_until", "REAL NOT NULL DEFAULT 0"),
                               ("halt_reason", "TEXT"), ("last_optimize", "REAL NOT NULL DEFAULT 0"),
-                              ("regime", "TEXT")):
+                              ("regime", "TEXT"), ("interval", "TEXT")):
                 if name not in _columns(db, "state"):
                     db.execute(f"ALTER TABLE state ADD COLUMN {name} {ddl}")
             for name, ddl in (("strategies", "TEXT NOT NULL DEFAULT 'legacy'"),
@@ -134,6 +135,13 @@ class Store:
                     day_start_equity, last_cycle, last_error) VALUES(1, ?, 0, ?, ?, ?, NULL, NULL)""",
                     (START_BALANCE, START_BALANCE,
                      datetime.now(timezone.utc).date().isoformat(), START_BALANCE))
+            # Statistics learned on another candle interval do not transfer: start learning
+            # afresh (wallet, positions and trade history are kept).
+            old = db.execute("SELECT interval FROM state WHERE id=1").fetchone()[0]
+            if old != INTERVAL:
+                db.execute("DELETE FROM strategy_stats")
+                db.execute("DELETE FROM params")
+                db.execute("UPDATE state SET interval=?, last_optimize=0 WHERE id=1", (INTERVAL,))
             for name in STRATEGIES:
                 db.execute("INSERT OR IGNORE INTO strategy_stats(name) VALUES(?)", (name,))
             for key, value in brain.DEFAULT_PARAMS.items():
@@ -444,7 +452,7 @@ class PaperEngine:
             if exit_price is None:
                 close = rows[-1][4]
                 risk = live["entry"] - live["initial_stop"]
-                held_bars = (rows[-1][6] - pos["opened"] * 1000) / 300000
+                held_bars = (rows[-1][6] - pos["opened"] * 1000) / BAR_MS
                 a = analyses.get(pos["symbol"], {})
                 if held_bars >= brain.MAX_HOLD_BARS and close < live["entry"] + 0.3 * risk:
                     exit_price, reason = close, "time_exit"

@@ -168,7 +168,7 @@ private fun JSONObject.optDoubleOrNull(key: String): Double? =
     if (isNull(key) || !has(key)) null else optDouble(key).takeUnless { it.isNaN() }
 
 private const val BINANCE = "https://api.binance.com"
-private const val REQUIRED_SERVER = "1.6.0"
+private const val REQUIRED_SERVER = "1.6.1"
 private val STABLE_BASES = setOf("USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE", "USDS", "EUR",
     "AEUR", "EURI", "XUSD", "USD1", "BFUSD", "PAXG")
 
@@ -516,8 +516,8 @@ private fun FTradeScreen() {
                 // Compact notices so the portfolio page keeps its fixed layout.
                 if (!ui.online || ui.serverOutdated) NoticePill(
                     if (ui.online) "Termux sunucusu eski · ÖZET > GÜNCELLEME" else "Motor çevrimdışı · Termux'ta start-termux.sh",
-                    Warn) { tab = 1 }
-                if (update.available) NoticePill("Yeni sürüm v${update.release?.version} · İNDİR VE KUR", Neon) { tab = 1; startUpdate() }
+                    Warn) { tab = 3 }
+                if (update.available) NoticePill("Yeni sürüm v${update.release?.version} · İNDİR VE KUR", Neon) { tab = 3; startUpdate() }
                 PortfolioScreen(ui, Modifier.weight(1f))
             } else {
                 LazyColumn(
@@ -526,15 +526,15 @@ private fun FTradeScreen() {
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     if (!ui.online || ui.serverOutdated) item { ServerBanner(ui) }
-                    if (tab == 1 || update.available) item {
+                    if (tab == 3 || update.available) item {
                         UpdateCard(update, installedVersion, ui, { startUpdate() }, { updateServer() }) {
                             scope.launch { checkForUpdate(update, installedVersion) }
                         }
                     }
                     when (tab) {
-                        1 -> summaryTab(ui, onStart, onStop) { confirmReset = true }
-                        2 -> analysisTab(ui) { action("/learning/optimize") }
-                        else -> marketTab(ui)
+                        1 -> analysisTab(ui) { action("/learning/optimize") }
+                        2 -> marketTab(ui)
+                        else -> summaryTab(ui, onStart, onStop) { confirmReset = true }
                     }
                 }
             }
@@ -677,8 +677,8 @@ private fun ServerBanner(ui: UiState) {
 
 @Composable
 private fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
-    val items = listOf("PORTFÖY" to R.drawable.ic_nav_portfolio, "ÖZET" to R.drawable.ic_nav_home,
-                       "ANALİZ" to R.drawable.ic_nav_pulse, "PİYASA" to R.drawable.ic_nav_market)
+    val items = listOf("PORTFÖY" to R.drawable.ic_nav_portfolio, "ANALİZ" to R.drawable.ic_nav_pulse,
+                       "PİYASA" to R.drawable.ic_nav_market, "ÖZET" to R.drawable.ic_nav_home)
     Box(Modifier.fillMaxWidth().background(Bg).navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Panel)
@@ -985,7 +985,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.summaryTab(ui: UiStat
                 Text(if (ui.autoEnabled) "● ÇALIŞIYOR" else "● DURDU", color = if (ui.autoEnabled) Up else Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(4.dp))
-            Text("Her 60 sn'de 100 pariteyi tarar, 4 stratejiyi oylatır, öğrendiği ağırlıklarla karar verir; 6 saatte bir kendini yeniden optimize eder.",
+            Text("Her 60 sn'de 100 pariteyi 15 dk mumlarla tarar, 8 bot oylar, en az 2 bot onaylamadan alım yapılmaz; 6 saatte bir kendini yeniden optimize eder.",
                 color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
             if (ui.halted) {
                 Spacer(Modifier.height(6.dp))
