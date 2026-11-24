@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -13,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -36,6 +38,8 @@ private val Panel = Color(0xFF151B24)
 private val Green = Color(0xFF86A9D8)
 private val Muted = Color(0xFF9AA7B8)
 private val White = Color(0xFFF1F3F6)
+
+private data class PositionView(val symbol: String, val qty: Double, val entry: Double, val currentPrice: Double, val marketValue: Double, val unrealizedPnl: Double)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,7 +72,9 @@ fun FTradeScreen() {
     var serverOnline by remember { mutableStateOf(false) }
     var autoEnabled by remember { mutableStateOf(false) }
     var cash by remember { mutableStateOf("1.000,00") }
-    var positions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var positions by remember { mutableStateOf<List<PositionView>>(emptyList()) }
+    var positionsTotal by remember { mutableDoubleStateOf(0.0) }
+    var accountTotal by remember { mutableDoubleStateOf(1000.0) }
     var trades by remember { mutableStateOf<List<String>>(emptyList()) }
     var prices by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
     var agentCards by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
@@ -87,12 +93,29 @@ fun FTradeScreen() {
             serverOnline = health.optString("status") == "ok"
             val paper = api("/paper/status")
             autoEnabled = paper.optBoolean("auto_enabled")
-            cash = fmt.format(paper.optDouble("cash_usdt", 1000.0))
+            val cashValue = paper.optDouble("cash_usdt", 1000.0)
+            cash = fmt.format(cashValue)
             val pos = paper.optJSONArray("positions")
-            positions = (0 until (pos?.length() ?: 0)).map { i ->
+            val rawPositions = (0 until (pos?.length() ?: 0)).map { i ->
                 val p = pos!!.getJSONObject(i)
-                "${p.optString("symbol").removeSuffix("USDT")} • ${fmt.format(p.optDouble("qty"))}"
+                Triple(p.optString("symbol"), p.optDouble("qty"), p.optDouble("entry"))
             }
+            val livePriceMap = try {
+                if (rawPositions.isEmpty()) emptyMap() else {
+                    val query = java.net.URLEncoder.encode(rawPositions.joinToString(",") { it.first }, "UTF-8")
+                    val live = api("/market/prices?symbols=$query").optJSONArray("items")
+                    (0 until (live?.length() ?: 0)).associate { i ->
+                        val item = live!!.getJSONObject(i)
+                        item.optString("symbol") to item.optDouble("price")
+                    }
+                }
+            } catch (_: Exception) { emptyMap() }
+            positions = rawPositions.map { (symbol, qty, entry) ->
+                val current = livePriceMap[symbol]?.takeIf { it > 0 } ?: entry
+                PositionView(symbol.removeSuffix("USDT"), qty, entry, current, qty * current, qty * (current - entry))
+            }
+            positionsTotal = positions.sumOf { it.marketValue }
+            accountTotal = cashValue + positionsTotal
             val hist = paper.optJSONArray("recent_trades")
             trades = (0 until (hist?.length() ?: 0)).map { i ->
                 val t = hist!!.getJSONObject(i)
@@ -173,6 +196,8 @@ fun FTradeScreen() {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Image(painter = painterResource(id = R.drawable.ic_ftrade_mark), contentDescription = "F-TRADE logosu", modifier = Modifier.size(43.dp))
+                    Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text("F-TRADE", color = White, fontSize = 23.sp, fontWeight = FontWeight.Black, letterSpacing = 1.2.sp)
                         Text("DIGITAL ASSET  /  PAPER TERMINAL", color = Muted, fontSize = 8.sp, letterSpacing = 1.sp)
