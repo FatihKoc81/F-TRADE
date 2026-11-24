@@ -83,6 +83,9 @@ private data class TradeView(val side: String, val symbol: String, val qty: Doub
                              val pnl: Double, val ts: Double, val reason: String)
 private data class CoinView(val symbol: String, val price: Double, val volume: Double, val change: Double)
 private data class AgentView(val name: String, val state: String, val detail: String)
+private data class BotView(val bot: String, val label: String, val weight: Double, val trades: Int,
+                           val winRate: Double?, val suspended: Boolean, val votes: Int)
+private data class DecisionView(val ts: Double, val by: String, val action: String, val symbol: String, val reason: String)
 private data class StrategyView(val name: String, val label: String, val weight: Double, val trades: Int,
                                 val winRate: Double?, val expectancy: Double?, val btTrades: Int)
 
@@ -105,6 +108,10 @@ private class UiState {
     var trades by mutableStateOf<List<TradeView>>(emptyList())
     var coins by mutableStateOf<List<CoinView>>(emptyList())
     var agents by mutableStateOf<List<AgentView>>(emptyList())
+    var ceo by mutableStateOf<AgentView?>(null)
+    var managers by mutableStateOf<List<AgentView>>(emptyList())
+    var bots by mutableStateOf<List<BotView>>(emptyList())
+    var decisions by mutableStateOf<List<DecisionView>>(emptyList())
     var candidates by mutableStateOf<List<String>>(emptyList())
     var diagnostics by mutableStateOf<List<String>>(emptyList())
     var equityCurve by mutableStateOf<List<Double>>(emptyList())
@@ -161,7 +168,7 @@ private fun JSONObject.optDoubleOrNull(key: String): Double? =
     if (isNull(key) || !has(key)) null else optDouble(key).takeUnless { it.isNaN() }
 
 private const val BINANCE = "https://api.binance.com"
-private const val REQUIRED_SERVER = "1.5.0"
+private const val REQUIRED_SERVER = "1.6.0"
 private val STABLE_BASES = setOf("USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE", "USDS", "EUR",
     "AEUR", "EURI", "XUSD", "USD1", "BFUSD", "PAXG")
 
@@ -273,6 +280,18 @@ private suspend fun refresh(ui: UiState) {
     }
 
     if (ui.online) runCatching { api("/agents/status") }.getOrNull()?.let { agents ->
+        ui.ceo = agents.optJSONObject("ceo")?.let { AgentView(it.optString("name"), it.optString("state"), it.optString("detail")) }
+        ui.managers = agents.optJSONArray("managers").mapObjects {
+            AgentView(it.optString("name"), it.optString("state"), it.optString("detail"))
+        }
+        ui.bots = agents.optJSONArray("bots").mapObjects {
+            BotView(it.optString("bot"), it.optString("label"), it.optDouble("weight", 1.0), it.optInt("trades"),
+                it.optDoubleOrNull("win_rate"), it.optBoolean("suspended"), it.optInt("votes_now"))
+        }
+        ui.decisions = agents.optJSONArray("decisions").mapObjects {
+            DecisionView(it.optDouble("ts"), it.optString("by"), it.optString("action"),
+                it.optString("symbol").removeSuffix("USDT"), it.optString("reason"))
+        }
         ui.agents = agents.optJSONArray("agents").mapObjects {
             AgentView(it.optString("name"), it.optString("state"), it.optString("detail"))
         }
@@ -766,7 +785,7 @@ private fun SideChip(side: String) {
     Box(Modifier.width(44.dp).clip(RoundedCornerShape(7.dp)).background(c.copy(alpha = 0.14f))
         .border(1.dp, c.copy(alpha = 0.6f), RoundedCornerShape(7.dp)).padding(vertical = 2.dp),
         contentAlignment = Alignment.Center) {
-        Text(side, color = c, fontSize = 11.sp, fontWeight = FontWeight.Black)
+        Text(side, color = c, fontSize = 10.sp, fontWeight = FontWeight.Black, lineHeight = 12.sp)
     }
 }
 
@@ -804,9 +823,8 @@ private fun Sparkline(points: List<Double>, modifier: Modifier) {
 }
 
 // ------------------------------------------------------------------ PORTFÖY
-private val POS_ROW = 30.dp
-private val TRADE_ROW = 28.dp
-private const val VISIBLE_POSITIONS = 6
+private val POS_ROW = 34.dp
+private val TRADE_ROW = 30.dp
 
 /** Fixed-height portfolio page: only the positions and trade lists scroll, inside their cards. */
 @Composable
@@ -814,32 +832,32 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         SectionTitle("PORTFÖY  ·  SANAL HESAP", R.drawable.ic_nav_portfolio)
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlowCard(Modifier.weight(1.35f).fillMaxHeight(), padding = 12.dp) {
+            GlowCard(Modifier.weight(1.35f).fillMaxHeight(), padding = 10.dp) {
                 Box {
-                    CandleDecoration(Modifier.align(Alignment.CenterEnd).width(44.dp).height(84.dp))
+                    CandleDecoration(Modifier.align(Alignment.CenterEnd).width(40.dp).height(60.dp))
                     Column {
-                        Text("TOPLAM NAKİT (VARLIK)", color = White.copy(alpha = 0.85f), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        Text("TOPLAM NAKİT (VARLIK)", color = White.copy(alpha = 0.85f), fontSize = 9.sp, fontWeight = FontWeight.SemiBold, lineHeight = 11.sp)
+                        Spacer(Modifier.height(2.dp))
+                        Text("${fmt2(ui.cash)} USDT", color = White, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, lineHeight = 24.sp)
+                        Spacer(Modifier.height(2.dp))
+                        Text("Başlangıç: ${fmt2(START_BALANCE)} USDT", color = White.copy(alpha = 0.8f), fontSize = 9.sp, lineHeight = 11.sp)
                         Spacer(Modifier.height(4.dp))
-                        Text("${fmt2(ui.cash)} USDT", color = White, fontSize = 24.sp, fontWeight = FontWeight.Black, maxLines = 1)
-                        Spacer(Modifier.height(4.dp))
-                        Text("Başlangıç: ${fmt2(START_BALANCE)} USDT", color = White.copy(alpha = 0.8f), fontSize = 10.sp)
-                        Spacer(Modifier.height(6.dp))
                         val pct = ui.totalPnl / START_BALANCE * 100
                         Text("${if (ui.totalPnl >= 0) "↑" else "↓"} ${signed(ui.totalPnl)} USDT  (${signed(pct)}%)",
-                            color = pnlColor(ui.totalPnl), fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                            color = pnlColor(ui.totalPnl), fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1, lineHeight = 14.sp)
                     }
                 }
             }
-            GlowCard(Modifier.weight(1f).fillMaxHeight(), padding = 10.dp) {
+            GlowCard(Modifier.weight(1f).fillMaxHeight(), padding = 8.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(painterResource(R.drawable.ic_coins), null, tint = NeonSoft, modifier = Modifier.size(22.dp))
+                    Icon(painterResource(R.drawable.ic_coins), null, tint = NeonSoft, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Column {
-                        Text("PORTFÖY DEĞERİ", color = White.copy(alpha = 0.85f), fontSize = 8.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        Text("${fmt2(ui.equity)} USDT", color = NeonSoft, fontSize = 14.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                        Text("PORTFÖY DEĞERİ", color = White.copy(alpha = 0.85f), fontSize = 8.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, lineHeight = 10.sp)
+                        Text("${fmt2(ui.equity)} USDT", color = NeonSoft, fontSize = 14.sp, fontWeight = FontWeight.Black, maxLines = 1, lineHeight = 16.sp)
                     }
                 }
-                HorizontalDivider(Modifier.padding(vertical = 5.dp), color = Line)
+                HorizontalDivider(Modifier.padding(vertical = 3.dp), color = Line)
                 InlineStat("Açık Pozisyon:", ui.positions.size.toString())
                 InlineStat("Son İşlem:", ui.tradeCount.toString())
                 InlineStat("Gerçekleşen P/L:", "${fmt2(ui.realized)} USDT", if (ui.realized < 0) Down else White)
@@ -848,7 +866,7 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
         }
 
         SectionTitle("AÇIK POZİSYONLAR (${ui.positions.size})", R.drawable.ic_target)
-        GlowCard(padding = 0.dp) {
+        GlowCard(Modifier.weight(1.35f).fillMaxWidth(), padding = 0.dp) {
             Row(Modifier.fillMaxWidth().background(Color(0xFF0C1C33)).padding(horizontal = 8.dp, vertical = 7.dp)) {
                 listOf("COIN" to 1.3f, "ADET" to 0.9f, "ALIŞ FİYATI" to 1f, "ANLIK FİYAT" to 1f, "DEĞER (USDT)" to 1f, "P/L" to 1.05f).forEach { (t, w) ->
                     Text(t, color = Muted, fontSize = 8.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(w), maxLines = 1,
@@ -856,7 +874,7 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
                 }
             }
             HorizontalDivider(color = Line)
-            Box(Modifier.fillMaxWidth().height(if (ui.positions.isEmpty()) 44.dp else POS_ROW * minOf(ui.positions.size, VISIBLE_POSITIONS) + 2.dp)) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (ui.positions.isEmpty()) {
                     Text("Henüz açık sanal pozisyon yok. Motor yalnızca strateji konseyi onay verince alım yapar.",
                         color = Muted, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
@@ -886,7 +904,7 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
 
         SectionTitle("SON İŞLEMLER (${ui.trades.size})", R.drawable.ic_history)
         // Takes the remaining height so "Alım Toplamı" sits just above the bottom navigation.
-        GlowCard(Modifier.weight(1f).fillMaxWidth().heightIn(min = TRADE_ROW * 3 + 52.dp), padding = 0.dp) {
+        GlowCard(Modifier.weight(1f).fillMaxWidth(), padding = 0.dp) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (ui.trades.isEmpty()) Text("Henüz işlem gerçekleşmedi.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
                 LazyColumn(Modifier.fillMaxSize()) {
@@ -916,10 +934,10 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
 
 @Composable
 private fun InlineStat(label: String, value: String, color: Color = White) {
-    Row(Modifier.padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = White.copy(alpha = 0.85f), fontSize = 10.sp, maxLines = 1)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = White.copy(alpha = 0.85f), fontSize = 9.sp, maxLines = 1, lineHeight = 13.sp)
         Spacer(Modifier.width(4.dp))
-        Text(value, color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(value, color = color, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1, lineHeight = 13.sp)
     }
 }
 
@@ -1012,6 +1030,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.summaryTab(ui: UiStat
 }
 
 @Composable
+private fun StateTag(state: String) {
+    Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Up.copy(alpha = 0.12f))
+        .border(1.dp, Up.copy(alpha = 0.5f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp)) {
+        Text(state, color = Up, fontSize = 9.sp, fontWeight = FontWeight.Black, maxLines = 1, lineHeight = 11.sp)
+    }
+}
+
+@Composable
 private fun MiniStat(title: String, value: String, modifier: Modifier = Modifier) {
     GlowCard(modifier, padding = 9.dp) {
         Text(title, color = Muted, fontSize = 8.sp, maxLines = 1, fontWeight = FontWeight.Bold)
@@ -1053,19 +1079,82 @@ private fun androidx.compose.foundation.lazy.LazyListScope.analysisTab(ui: UiSta
             if (ui.actionError.isNotBlank()) Text(ui.actionError, color = Warn, fontSize = 10.sp, maxLines = 3)
         }
     }
-    item { SectionTitle("ANALİZ MASASI  ·  8 MODÜL", R.drawable.ic_nav_pulse) }
-    val agents = ui.agents.ifEmpty { listOf(AgentView("SCANNER", "WAITING", "Veri bekleniyor")) }
-    items(agents.chunked(2)) { pair ->
+    item { SectionTitle("KOMUTA ZİNCİRİ", R.drawable.ic_nav_pulse) }
+    if (ui.ceo == null) {
+        item { Text("Ekip bilgisi için Termux sunucusu v1.6.0 gerekiyor (ÖZET > GÜNCELLEME > TERMUX SUNUCUSUNU GÜNCELLE).", color = Warn, fontSize = 11.sp) }
+    }
+    ui.ceo?.let { ceo ->
+        item {
+            Column(
+                Modifier.fillMaxWidth().shadow(10.dp, RoundedCornerShape(16.dp), ambientColor = Neon, spotColor = Neon)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF0E2D57), Color(0xFF081A33))))
+                    .border(1.5.dp, Neon, RoundedCornerShape(16.dp)).padding(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("👑  " + ceo.name, color = White, fontSize = 14.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+                    StateTag(ceo.state)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(ceo.detail, color = White.copy(alpha = 0.85f), fontSize = 11.sp, lineHeight = 15.sp)
+            }
+        }
+    }
+    items(ui.managers.chunked(2)) { pair ->
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            pair.forEach { a ->
+            pair.forEach { m ->
                 GlowCard(Modifier.weight(1f).fillMaxHeight(), padding = 10.dp) {
-                    Text(a.name, color = NeonSoft, fontWeight = FontWeight.Black, fontSize = 11.sp, maxLines = 1)
-                    Text(a.state, color = Up, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(m.name, color = NeonSoft, fontWeight = FontWeight.Black, fontSize = 11.sp, maxLines = 1)
+                    Spacer(Modifier.height(3.dp))
+                    StateTag(m.state)
                     Spacer(Modifier.height(4.dp))
-                    Text(a.detail, color = Muted, fontSize = 10.sp, lineHeight = 13.sp)
+                    Text(m.detail, color = Muted, fontSize = 10.sp, lineHeight = 13.sp)
                 }
             }
             if (pair.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+    if (ui.bots.isNotEmpty()) {
+        item { SectionTitle("ALT AJANLAR  ·  ${ui.bots.size} BOT", R.drawable.ic_brain) }
+        item {
+            GlowCard(padding = 10.dp) {
+                ui.bots.forEachIndexed { index, b ->
+                    if (index > 0) HorizontalDivider(Modifier.padding(vertical = 5.dp), color = Line.copy(alpha = 0.6f))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(b.bot, color = if (b.suspended) Muted else White, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                            Text(b.label, color = Muted, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(if (b.suspended) "ASKIDA" else "ağırlık ${fmt2(b.weight)}",
+                                color = when { b.suspended -> Down; b.weight >= 1 -> Up; else -> Warn },
+                                fontSize = 11.sp, fontWeight = FontWeight.Black)
+                            Text("${b.votes} oy · ${b.trades} işlem" + (b.winRate?.let { " · %${fmt2(it * 100)}" } ?: ""),
+                                color = Muted, fontSize = 9.sp)
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Line)) {
+                        Box(Modifier.fillMaxWidth((b.weight / 2.5).toFloat().coerceIn(0.02f, 1f)).fillMaxHeight()
+                            .background(Brush.horizontalGradient(listOf(Neon, if (b.suspended) Down else if (b.weight >= 1) Up else Warn))))
+                    }
+                }
+            }
+        }
+    }
+    item { SectionTitle("KARAR GÜNLÜĞÜ", R.drawable.ic_history) }
+    item {
+        GlowCard(padding = 10.dp) {
+            if (ui.decisions.isEmpty()) Text("Henüz karar yok. Motor çalışınca müdürlerin kararları burada görünür.", color = Muted, fontSize = 10.sp)
+            ui.decisions.take(20).forEach { d ->
+                Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
+                    Text(clock(d.ts), color = Muted, fontSize = 9.sp, modifier = Modifier.width(52.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("${d.by} · ${d.action} ${d.symbol}", fontSize = 10.sp, fontWeight = FontWeight.Black,
+                            color = when (d.action) { "BUY" -> Up; "SELL" -> NeonSoft; else -> Warn })
+                        Text(d.reason, color = Muted, fontSize = 9.sp, lineHeight = 12.sp)
+                    }
+                }
+            }
         }
     }
     item {

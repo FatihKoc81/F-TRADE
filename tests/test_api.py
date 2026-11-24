@@ -11,7 +11,7 @@ def test_health_is_paper_only():
     assert response.json()["mode"] == "paper-only"
     assert response.json()["live_trading_enabled"] is False
     # The Android app compares this with the minimum server version it needs.
-    assert response.json()["version"] == "1.5.2"
+    assert response.json()["version"] == "1.6.0"
 
 
 def test_root_disables_live_trading():
@@ -37,9 +37,12 @@ def test_status_reports_equity_breakdown():
 
 def test_learning_and_agents_endpoints():
     learning = client.get("/learning/status").json()
-    assert {s["name"] for s in learning["strategies"]} == {"trend", "breakout", "pullback", "squeeze"}
+    assert len(learning["strategies"]) == 8
+    assert {"momentum", "reversal", "volume_surge", "ema_bounce"} <= {s["name"] for s in learning["strategies"]}
     agents = client.get("/agents/status").json()
-    assert len(agents["agents"]) == 8
+    assert agents["ceo"]["name"] == "GENEL MÜDÜR (CEO)"
+    assert {m["id"] for m in agents["managers"]} == {"market", "strategy", "risk", "execution", "performance"}
+    assert len(agents["bots"]) == 8 and all("bot" in b for b in agents["bots"])
     assert agents["live_trading_enabled"] is False
 
 

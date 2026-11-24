@@ -46,9 +46,9 @@ def test_uptrend_produces_buy_and_downtrend_is_filtered():
     up = breakout_candles()
     result = brain.evaluate(up, {s: 1.0 for s in brain.STRATEGIES}, dict(brain.DEFAULT_PARAMS))
     assert result["signal"] == "BUY"
-    assert set(result["strategies"]) == {"trend", "breakout"}
-    # The same setup is rejected once the learner has punished both strategies.
-    weak = brain.evaluate(up, {"trend": 0.25, "breakout": 0.25}, dict(brain.DEFAULT_PARAMS))
+    assert {"trend", "breakout"} <= set(result["strategies"])
+    # The same setup is rejected once the learner has punished every voting bot.
+    weak = brain.evaluate(up, {s: 0.25 for s in brain.STRATEGIES}, dict(brain.DEFAULT_PARAMS))
     assert weak["signal"] == "WAIT" and weak["reason"].startswith("weak:")
     down = make_candles(drift=-0.0012, seed=4)
     assert brain.evaluate(down, {}, dict(brain.DEFAULT_PARAMS))["signal"] == "WAIT"
@@ -169,3 +169,40 @@ def test_migrates_v14_database(tmp_path):
     assert pos["initial_stop"] == 0.9 and pos["risk_usdt"] == pytest.approx(1.0)
     assert store.state()["cash"] == 500 and store.state()["enabled"] == 1
     assert store.sell("ADAUSDT", 1.1, "test")[0] > 0
+
+
+def test_new_bots_fire_on_their_setups():
+    up = breakout_candles()
+    f = brain.features(up)
+    i = len(up) - 1
+    conv = brain.strategy_convictions(f, i)
+    assert set(conv) == set(brain.STRATEGIES)
+    assert all(0 <= v <= 1 for v in conv.values())
+    # A weak market raises the bar: the same candle no longer clears the threshold.
+    weights = {s: 1.0 for s in brain.STRATEGIES}
+    strict = brain.evaluate(up, weights, dict(brain.DEFAULT_PARAMS), threshold_boost=5.0)
+    assert strict["signal"] == "WAIT"
+
+
+def test_suspended_bot_has_no_vote(tmp_path):
+    engine = _engine(tmp_path)
+    with engine.store.connect() as db:
+        db.execute("UPDATE strategy_stats SET n=20, sum_r=-40 WHERE name='breakout'")
+    assert "breakout" in engine.store.suspended()
+    assert engine.store.weights()["breakout"] == 0.0
+    result = brain.evaluate(breakout_candles(), engine.store.weights(), dict(brain.DEFAULT_PARAMS))
+    assert "breakout" not in result["strategies"]
+
+
+def test_risk_manager_vetoes_pumped_coin_and_ceo_logs_buys(tmp_path):
+    engine = _engine(tmp_path)
+    btc = make_candles(drift=0.0005, seed=9, start=60000)
+    engine.changes_24h = {"AAAUSDT": 55.0}
+    engine._process({"BTCUSDT": btc, "AAAUSDT": breakout_candles()}, [], time.time())
+    assert engine.store.positions() == []
+    assert engine.decisions[0]["by"] == "RİSK MÜDÜRÜ" and engine.decisions[0]["action"] == "VETO"
+    engine.changes_24h = {}
+    engine._process({"BTCUSDT": btc, "AAAUSDT": breakout_candles()}, [], time.time())
+    assert engine.decisions[0]["by"] == "GENEL MÜDÜR" and engine.decisions[0]["action"] == "BUY"
+    org = engine.organization()
+    assert len(org["managers"]) == 5 and org["decisions"]

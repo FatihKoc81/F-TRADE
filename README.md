@@ -51,6 +51,18 @@ Every 60 seconds the engine (`app/paper.py`, brain in `app/brain.py`):
 7. Circuit breakers: −3% in a day pauses entries until the next UTC day; −10% from peak pauses 6h, then the
    peak is rebased and the risk multiplier restarts at 0.5 (it climbs 0.1 per win, falls 10% per loss).
 
+### Command structure (v1.6.0)
+- **GENEL MÜDÜR (CEO):** final buy decision; logs every decision with its reason (`/agents/status` → `decisions`).
+- **PİYASA MÜDÜRÜ:** BTC regime + market breadth (share of the top 100 above EMA50). Weak breadth raises the
+  entry threshold by 0.20.
+- **STRATEJİ MÜDÜRÜ:** collects the weighted votes of 8 sub-agent bots: trend, breakout, pullback, squeeze,
+  momentum, RSI-2 reversal, volume surge and EMA20 bounce.
+- **RİSK MÜDÜRÜ:** sizing, 85% max exposure, vetoes coins up more than 30% in 24h, daily/drawdown halts.
+- **YÜRÜTME MÜDÜRÜ:** stops, targets, break-even and trailing exits.
+- **PERFORMANS MÜDÜRÜ:** benches a bot after ≥10 trades with weight ≤0.35 and reinstates it when its
+  (backtest-inclusive) record recovers; runs the optimizer.
+All agents are deterministic rules plus learned statistics; no language model takes trading decisions.
+
 ### Self-improvement
 - **Live learner:** every closed trade's net R multiple is credited to the strategies that voted for it.
   Weights = exp(1.2 × shrunk expectancy), bounded 0.25–2.5; 8 pseudo-trades at 0R stop early luck from

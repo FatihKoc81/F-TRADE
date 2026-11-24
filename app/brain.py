@@ -11,12 +11,22 @@ import math
 FEE_RATE = 0.001
 SLIPPAGE = 0.0005
 MIN_HISTORY = 210
-STRATEGIES = ("trend", "breakout", "pullback", "squeeze")
+STRATEGIES = ("trend", "breakout", "pullback", "squeeze", "momentum", "reversal", "volume_surge", "ema_bounce")
 STRATEGY_LABELS = {
     "trend": "Trend takibi (EMA20/50/200 + MACD)",
     "breakout": "Kırılım (20 mum zirvesi + hacim)",
     "pullback": "Geri çekilme (yükselen trendde RSI dönüşü)",
     "squeeze": "Sıkışma patlaması (Bollinger)",
+    "momentum": "Momentum (1s ve 3s getiri ivmesi)",
+    "reversal": "Aşırı satım dönüşü (RSI-2)",
+    "volume_surge": "Hacim patlaması (3x hacim, güçlü kapanış)",
+    "ema_bounce": "EMA20 sekmesi (trend içi destek)",
+}
+# Display names of the sub-agent bots in the command structure.
+BOT_NAMES = {
+    "trend": "TREND BOT", "breakout": "KIRILIM BOT", "pullback": "GERİ ÇEKİLME BOT",
+    "squeeze": "SIKIŞMA BOT", "momentum": "MOMENTUM BOT", "reversal": "DÖNÜŞ BOT",
+    "volume_surge": "HACİM BOT", "ema_bounce": "SEKME BOT",
 }
 DEFAULT_PARAMS = {"threshold": 0.9, "stop_atr": 2.2, "tp_r": 2.0}
 PARAM_GRID = {
@@ -132,6 +142,9 @@ def features(candles):
         "ema200": ema_series(closes, 200), "rsi": rsi_series(closes, 14),
         "atr": atr_series(candles, 14), "macd": macd_hist_series(closes),
         "bands": bands, "width": width, "donchian": donchian, "vol_ratio": vol_ratio,
+        "rsi2": rsi_series(closes, 2),
+        "roc12": [closes[i] / closes[i - 12] - 1 if i >= 12 and closes[i - 12] else None for i in range(n)],
+        "roc36": [closes[i] / closes[i - 36] - 1 if i >= 36 and closes[i - 36] else None for i in range(n)],
     }
 
 
@@ -180,6 +193,22 @@ def strategy_convictions(f, i):
         upper = f["bands"][i][1] + 2 * f["bands"][i][0]
         if f["width"][i - 1] <= low_cut and c > upper and mh > 0:
             out["squeeze"] = 0.85
+
+    roc12, roc36 = f["roc12"][i], f["roc36"][i]
+    if (uptrend and roc12 is not None and roc36 is not None and roc12 >= 0.012 and roc36 >= 0.025
+            and c > e20 > e50 and 55 <= rsi <= 75 and vr >= 1.0):
+        out["momentum"] = min(1.0, 0.6 + (0.2 if roc12 >= 0.02 else 0) + (0.2 if vr >= 1.5 else 0))
+
+    rsi2_prev = f["rsi2"][i - 1]
+    if uptrend and c > e200 and rsi2_prev is not None and rsi2_prev < 8 and c > o:
+        out["reversal"] = 0.9 if rsi < 40 else 0.7
+
+    h, l = f["high"][i], f["low"][i]
+    if uptrend and vr >= 3 and c > o and h > l and (c - l) / (h - l) >= 0.75 and rsi < 80:
+        out["volume_surge"] = min(1.0, 0.5 + (vr - 3) * 0.1)
+
+    if uptrend and e20 > e50 and l <= e20 * 1.002 and c > e20 and c > o and 45 <= rsi <= 62:
+        out["ema_bounce"] = 0.65
     return out
 
 
@@ -199,7 +228,7 @@ def market_regime(btc_candles):
     return "neutral"
 
 
-def evaluate(candles, weights, params, regime="neutral", f=None, i=None):
+def evaluate(candles, weights, params, regime="neutral", f=None, i=None, threshold_boost=0.0):
     """Ensemble decision for bar i (default: last closed candle)."""
     if len(candles) < MIN_HISTORY:
         return {"signal": "WAIT", "score": 0.0, "reason": "insufficient_history",
@@ -208,9 +237,10 @@ def evaluate(candles, weights, params, regime="neutral", f=None, i=None):
     i = len(candles) - 1 if i is None else i
     price, vol = f["close"][i], f["atr"][i]
     conv = strategy_convictions(f, i)
-    contributions = {s: round(conv[s] * weights.get(s, 1.0), 4) for s in STRATEGIES if conv[s] > 0}
+    contributions = {s: round(conv[s] * weights.get(s, 1.0), 4) for s in STRATEGIES
+                     if conv[s] > 0 and weights.get(s, 1.0) > 0}
     score = round(sum(contributions.values()), 4)
-    threshold = params["threshold"] + (0.3 if regime == "risk_off" else 0.0)
+    threshold = params["threshold"] + (0.3 if regime == "risk_off" else 0.0) + threshold_boost
     base = {"price": price, "atr": vol, "rsi": f["rsi"][i], "volume_ratio": f["vol_ratio"][i],
             "ema20": f["ema20"][i], "ema50": f["ema50"][i], "trend_200": f["ema200"][i],
             "score": score, "threshold": round(threshold, 3), "strategies": contributions,

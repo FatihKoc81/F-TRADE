@@ -1,6 +1,7 @@
 """Persistent, self-improving paper-trading engine. No exchange order endpoints exist here."""
 import asyncio
 import json
+from collections import deque
 import os
 import sqlite3
 import time
@@ -27,6 +28,10 @@ MAX_DRAWDOWN = 0.10
 DRAWDOWN_COOLDOWN = 6 * 3600
 LOSS_COOLDOWN = 3600          # no re-entry into a symbol for 1h after a losing exit
 OPTIMIZE_EVERY = 6 * 3600
+MAX_EXPOSURE = 0.85           # Risk Müdürü: at most 85% of equity invested
+MAX_PUMP_24H = 30.0           # Risk Müdürü: do not chase coins up more than 30% in 24h
+SUSPEND_MIN_TRADES = 10       # Performans Müdürü: bots need evidence before suspension
+SUSPEND_WEIGHT = 0.35         # ... and are benched below this weight until they recover
 OPTIMIZER_SYMBOLS = 20
 SCAN_INTERVAL = 60
 DB_PATH = os.getenv("PAPER_DB_PATH", "ftrade_paper.sqlite3")
@@ -166,9 +171,22 @@ class Store:
         with self.connect() as db:
             return {row["name"]: dict(row) for row in db.execute("SELECT * FROM strategy_stats")}
 
-    def weights(self):
+    def raw_weights(self):
         return {name: brain.strategy_weight(s["n"], s["sum_r"], s["bt_n"], s["bt_sum_r"])
-                for name, s in self.strategy_stats().items()}
+                for name, s in self.strategy_stats().items() if name in STRATEGIES}
+
+    def suspended(self):
+        """Performans Müdürü: bots with enough evidence and a poor record are benched.
+
+        Their weight still includes backtest results, so a bot whose backtests improve
+        climbs back above the bar and is reinstated automatically."""
+        stats = self.strategy_stats()
+        return {name for name, w in self.raw_weights().items()
+                if stats[name]["n"] >= SUSPEND_MIN_TRADES and w <= SUSPEND_WEIGHT}
+
+    def weights(self):
+        benched = self.suspended()
+        return {name: (0.0 if name in benched else w) for name, w in self.raw_weights().items()}
 
     def set_backtest_stats(self, per_strategy):
         with self.connect() as db:
@@ -323,6 +341,16 @@ class PaperEngine:
         self.marks = {}
         self.regime = "neutral"
         self.optimizer_task = None
+        self.changes_24h = {}
+        self.breadth = None
+        self.mood = "neutral"
+        self.decisions = deque(maxlen=60)
+        self.last_votes = {}
+
+    def decide(self, by, action, symbol, reason, now=None):
+        """Karar günlüğü: every manager decision is recorded with its reason."""
+        self.decisions.appendleft({"ts": now or time.time(), "by": by, "action": action,
+                                   "symbol": symbol, "reason": reason})
 
     async def candles_limited(self, client, symbol, semaphore, limit=250):
         async with semaphore:
@@ -343,6 +371,7 @@ class PaperEngine:
             try:
                 ranked = await top_volume_symbols(client, 100)
                 symbols = [item["symbol"] for item in ranked] or list(SYMBOLS)
+                self.changes_24h = {item["symbol"]: item.get("change_24h_pct", 0.0) for item in ranked}
             except Exception as exc:
                 failures.append(f"24h volume ranking: {str(exc)[:100]}")
                 symbols = list(SYMBOLS)
@@ -374,10 +403,25 @@ class PaperEngine:
     def _process(self, market, failures, now):
         store = self.store
         weights, params = store.weights(), store.params()
+        # Piyasa Müdürü: BTC regime + market breadth (share of pairs above their EMA50).
         self.regime = brain.market_regime(market.get("BTCUSDT"))
         feats = {s: brain.features(rows) for s, rows in market.items()}
-        analyses = {s: brain.evaluate(rows, weights, params, self.regime, f=feats[s])
+        above = [f["close"][-1] > f["ema50"][-1] for f in feats.values() if f["ema50"] and f["ema50"][-1]]
+        self.breadth = sum(above) / len(above) if above else None
+        if self.breadth is None:
+            self.mood, boost = "neutral", 0.0
+        elif self.breadth < 0.35:
+            self.mood, boost = "weak", 0.2
+        elif self.breadth > 0.6:
+            self.mood, boost = "strong", -0.05
+        else:
+            self.mood, boost = "neutral", 0.0
+        # Strateji Müdürü: every bot votes, weighted by its learned performance.
+        analyses = {s: brain.evaluate(rows, weights, params, self.regime, f=feats[s],
+                                      threshold_boost=boost)
                     for s, rows in market.items()}
+        self.last_votes = {name: sum(1 for a in analyses.values() if name in a.get("strategies", {}))
+                           for name in STRATEGIES}
         self.last_analysis = analyses
         self.last_scan_failures = failures
         self.marks = {s: rows[-1][4] for s, rows in market.items()}
@@ -407,7 +451,10 @@ class PaperEngine:
                 elif a.get("reason") == "bear_market_filter" and close < (a.get("ema50") or 0):
                     exit_price, reason = close, "trend_exit"
             if exit_price is not None:
-                store.sell(pos["symbol"], exit_price * (1 - SLIPPAGE), reason)
+                result = store.sell(pos["symbol"], exit_price * (1 - SLIPPAGE), reason)
+                if result:
+                    self.decide("YÜRÜTME MÜDÜRÜ", "SELL", pos["symbol"],
+                                f"{reason} · {result[0]:+.2f} USDT ({result[1]:+.2f}R)", now)
             else:
                 store.update_position(pos["symbol"], live["stop"], live["highest"], live["last_bar"])
 
@@ -431,6 +478,7 @@ class PaperEngine:
         daily_loss = (day_start - equity) / day_start if day_start else 0
         if not halted_until and drawdown >= MAX_DRAWDOWN:
             halted_until, halt_reason = now + DRAWDOWN_COOLDOWN, "drawdown"
+            self.decide("RİSK MÜDÜRÜ", "HALT", "-", f"%{drawdown*100:.1f} düşüş: 6 saat yeni alım yok", now)
         halted = bool(halted_until) or daily_loss >= MAX_DAILY_LOSS
         if daily_loss >= MAX_DAILY_LOSS and not halted_until:
             halt_reason = "daily_loss"
@@ -446,8 +494,17 @@ class PaperEngine:
             for symbol, a in candidates:
                 if len(positions) >= MAX_POSITIONS:
                     break
+                # Risk Müdürü vetoes.
                 if now - store.last_loss_exit(symbol) < LOSS_COOLDOWN:
                     continue
+                change = self.changes_24h.get(symbol, 0.0)
+                if change > MAX_PUMP_24H:
+                    self.decide("RİSK MÜDÜRÜ", "VETO", symbol, f"24s'te %{change:.0f} yükselmiş; tepeden alım yok", now)
+                    continue
+                invested = sum(p["qty"] * self.marks.get(s, p["entry"]) for s, p in positions.items())
+                if invested >= equity * MAX_EXPOSURE:
+                    self.decide("RİSK MÜDÜRÜ", "VETO", symbol, f"toplam pozisyon %{MAX_EXPOSURE*100:.0f} sınırında", now)
+                    break
                 price, vol = a["price"], a["atr"]
                 stop_distance = max(vol * params["stop_atr"], price * 0.006)
                 confidence = min(1.5, a["score"] / max(a["threshold"], 0.1))
@@ -456,6 +513,7 @@ class PaperEngine:
                 execution = price * (1 + SLIPPAGE)
                 qty = min(risk_budget / stop_distance,
                           equity * MAX_ALLOC_FRACTION / execution,
+                          (equity * MAX_EXPOSURE - invested) / execution,
                           cash / (execution * (1 + FEE_RATE)))
                 if qty <= 0 or qty * execution < MIN_NOTIONAL:
                     continue
@@ -467,6 +525,9 @@ class PaperEngine:
                              a["score"]):
                     cash = store.state()["cash"]
                     positions[symbol] = store.position(symbol)
+                    bots = ", ".join(brain.BOT_NAMES.get(n, n) for n in a["strategies"])
+                    self.decide("GENEL MÜDÜR", "BUY", symbol,
+                                f"puan {a['score']:.2f}/{a['threshold']:.2f} · {bots} · {qty * execution:.2f} USDT", now)
 
         state = store.state()
         equity = state["cash"] + sum(p["qty"] * self.marks.get(p["symbol"], p["entry"])
@@ -548,16 +609,57 @@ class PaperEngine:
             "live_trading_enabled": False,
         }
 
+    def organization(self):
+        """APEX-style command structure: CEO -> managers -> sub-agent bots."""
+        status = self.status()
+        learning = self.learning()
+        params = learning["params"]
+        analyses = self.last_analysis
+        candidates = sorted((s for s, a in analyses.items() if a.get("signal") == "BUY"),
+                            key=lambda s: analyses[s].get("score", 0), reverse=True)
+        active = [b for b in learning["strategies"] if not b["suspended"]]
+        best = max(active or learning["strategies"], key=lambda b: b["weight"])
+        regime_tr = {"risk_on": "BTC güçlü", "neutral": "BTC nötr", "risk_off": "BTC zayıf"}.get(status["regime"], "BTC nötr")
+        mood_tr = {"strong": "geniş katılımlı yükseliş", "weak": "zayıf piyasa, eşik +0.20",
+                   "neutral": "dengeli piyasa"}[self.mood]
+        breadth = f"%{self.breadth*100:.0f}" if self.breadth is not None else "—"
+        if status["halted"]:
+            ceo_state, ceo_detail = "KORUMA", "Risk Müdürü yeni alımları durdurdu; mevcut pozisyonlar yönetiliyor"
+        elif not status["auto_enabled"]:
+            ceo_state, ceo_detail = "BEKLEMEDE", "Motor durdurulmuş; ÖZET'ten BAŞLAT"
+        elif candidates:
+            ceo_state, ceo_detail = "ALIM ARIYOR", f"{len(candidates)} onaylı aday: " + ", ".join(c.removesuffix('USDT') for c in candidates[:4])
+        else:
+            ceo_state, ceo_detail = "İZLİYOR", "Eşiği geçen fırsat yok; zorla işlem açılmaz"
+        exposure = status["positions_value_usdt"] / status["equity_usdt"] * 100 if status["equity_usdt"] else 0
+        managers = [
+            {"id": "market", "name": "PİYASA MÜDÜRÜ", "state": self.mood.upper(),
+             "detail": f"{regime_tr} · EMA50 üstü {breadth} · {mood_tr}"},
+            {"id": "strategy", "name": "STRATEJİ MÜDÜRÜ", "state": f"{len(active)}/{len(learning['strategies'])} BOT",
+             "detail": f"Botların ağırlıklı oylarını toplar; eşik {params['threshold']:.2f} · en güçlü {best['bot']}"},
+            {"id": "risk", "name": "RİSK MÜDÜRÜ", "state": "HALT" if status["halted"] else "ONAY",
+             "detail": f"Pozisyon %{exposure:.0f}/{MAX_EXPOSURE*100:.0f} · risk x{status['risk']['risk_multiplier']:.2f} · 24s pompa >%{MAX_PUMP_24H:.0f} veto"},
+            {"id": "execution", "name": "YÜRÜTME MÜDÜRÜ", "state": f"{len(status['positions'])} POZ",
+             "detail": f"Stop {params['stop_atr']:.2f} ATR · hedef {params['tp_r']:.2f}R · başa baş ve iz süren stop"},
+            {"id": "performance", "name": "PERFORMANS MÜDÜRÜ", "state": f"NESİL {learning['generation']}",
+             "detail": f"{len(learning['strategies']) - len(active)} bot askıda · 6 saatte bir optimizasyon"},
+        ]
+        return {"ceo": {"id": "ceo", "name": "GENEL MÜDÜR (CEO)", "state": ceo_state, "detail": ceo_detail},
+                "managers": managers, "bots": learning["strategies"],
+                "decisions": list(self.decisions)[:30], "candidates": candidates}
+
     def learning(self):
         stats = self.store.strategy_stats()
-        weights = self.store.weights()
+        weights = self.store.raw_weights()
+        benched = self.store.suspended()
         runs = self.store.optimizer_runs(5)
         state = self.store.state()
         strategies = []
         for name in STRATEGIES:
             s = stats[name]
             strategies.append({
-                "name": name, "label": brain.STRATEGY_LABELS[name],
+                "name": name, "label": brain.STRATEGY_LABELS[name], "bot": brain.BOT_NAMES[name],
+                "suspended": name in benched, "votes_now": self.last_votes.get(name, 0),
                 "weight": round(weights[name], 3), "trades": s["n"],
                 "win_rate": round(s["wins"] / s["n"], 4) if s["n"] else None,
                 "expectancy_r": round(s["sum_r"] / s["n"], 4) if s["n"] else None,

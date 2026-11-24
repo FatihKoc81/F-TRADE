@@ -22,7 +22,7 @@ async def lifespan(app: FastAPI):
         pass
 
 
-app = FastAPI(title="F-TRADE", version="1.5.2",
+app = FastAPI(title="F-TRADE", version="1.6.0",
               description="Research and paper trading only. Live orders disabled.",
               lifespan=lifespan)
 
@@ -162,35 +162,14 @@ async def agents_status():
     # Reuse the engine's most recent scan; the UI must not trigger another 100 Binance
     # kline requests every time it refreshes.
     market = engine.last_analysis
-    failures = engine.last_scan_failures
-    ready = len(market)
-    candidates = sorted((s for s, a in market.items() if a.get("signal") == "BUY"),
-                        key=lambda s: market[s].get("score", 0), reverse=True)
-    status = engine.status()
-    learning = engine.learning()
-    risk = status["risk"]
-    params = learning["params"]
-    best = max(learning["strategies"], key=lambda s: s["weight"])
-    regime_tr = {"risk_on": "Risk iştahı yüksek", "neutral": "Nötr",
-                 "risk_off": "Riskten kaçış (BTC zayıf)"}.get(status["regime"], "Nötr")
-    agents = [
-        {"id": "scanner", "name": "SCANNER", "state": "WATCHING" if ready else "WAITING",
-         "detail": f"{ready} parite tarandı; {len(candidates)} onaylı alım adayı"},
-        {"id": "regime", "name": "PİYASA REJİMİ", "state": (status["regime"] or "neutral").upper(),
-         "detail": f"{regime_tr}; BTC 5dk EMA50/200 yapısı"},
-        {"id": "ensemble", "name": "STRATEJİ KONSEYİ", "state": "ACTIVE" if ready else "WAITING",
-         "detail": f"4 strateji oylar; eşik {params['threshold']:.2f}"},
-        {"id": "learner", "name": "ÖĞRENME MOTORU", "state": f"NESİL {learning['generation']}",
-         "detail": f"En güçlü: {best['name']} (ağırlık {best['weight']:.2f})"},
-        {"id": "optimizer", "name": "OPTİMİZER", "state": "RUNNING" if learning["optimizing"] else "IDLE",
-         "detail": f"Stop {params['stop_atr']:.2f} ATR · hedef {params['tp_r']:.2f}R · 6 saatte bir"},
-        {"id": "sizer", "name": "RISK SIZER", "state": "HALT" if status["halted"] else "ACTIVE",
-         "detail": f"İşlem riski %{risk['risk_per_trade']*100:.2f} x {risk['risk_multiplier']:.2f}; en fazla {risk['max_positions']} pozisyon"},
-        {"id": "executor", "name": "PAPER EXECUTOR", "state": "PAPER ONLY",
-         "detail": "Sanal emir, iz süren stop; gerçek Binance emri yok"},
-        {"id": "equity", "name": "EQUITY / LOGGER", "state": "ACTIVE",
-         "detail": f"Portföy {status['equity_usdt']:.2f} USDT; P/L {status['total_pnl_pct']:+.2f}%"},
-    ]
+    org = engine.organization()
+    params = engine.store.params()
+    # Flat list kept for app versions before 1.6.0.
+    agents = [org["ceo"], *org["managers"],
+              {"id": "scanner", "name": "SCANNER", "state": "WATCHING" if market else "WAITING",
+               "detail": f"{len(market)} parite tarandı; {len(org['candidates'])} onaylı alım adayı"},
+              {"id": "executor", "name": "PAPER EXECUTOR", "state": "PAPER ONLY",
+               "detail": "Sanal emir; gerçek Binance emri yok"}]
     diagnostics = {
         symbol: {
             "signal": analysis.get("signal", "WAIT"),
@@ -206,13 +185,16 @@ async def agents_status():
     return {
         "mode": "paper-only",
         "live_trading_enabled": False,
+        "ceo": org["ceo"], "managers": org["managers"], "bots": org["bots"],
+        "decisions": org["decisions"],
         "agents": agents,
-        "candidates": candidates,
+        "candidates": org["candidates"],
         "diagnostics": diagnostics,
         "scan_universe": 100, "scan_interval_seconds": 60,
-        "scan_failures": failures[:20],
-        "signal_policy": "BUY requires weighted ensemble score >= learned threshold, bullish "
-                         "EMA50/200 regime, fee-clearing target; max 5 open positions"
+        "scan_failures": engine.last_scan_failures[:20],
+        "signal_policy": "CEO buys only when the weighted bot vote clears the learned threshold "
+                         "(raised in weak markets), the Risk Müdürü approves size/exposure and "
+                         "the pair is in an uptrend; max 5 open positions"
     }
 
 
