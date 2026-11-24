@@ -272,10 +272,10 @@ fun FTradeScreen() {
                         }
                     }
                     2 -> {
-                        Text("EN ÇOK İŞLEM GÖREN 20 COIN", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("EN ÇOK İŞLEM GÖREN 21 COIN", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         Text("BINANCE SPOT  ·  24 SAATLİK HACME GÖRE", color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                         Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            prices.take(20).chunked(3).forEach { rowCoins ->
+                            prices.take(21).chunked(3).forEach { rowCoins ->
                                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     rowCoins.forEach { coin ->
                                         Card(Modifier.weight(1f).fillMaxHeight(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(10.dp)) {
