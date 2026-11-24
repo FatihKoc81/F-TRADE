@@ -15,8 +15,8 @@ android {
         applicationId = "com.ftrade.terminal.v133"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.4.4"
+        versionCode = 15
+        versionName = "1.4.5"
     }
     signingConfigs {
         create("release") {
