@@ -275,18 +275,20 @@ fun FTradeScreen() {
                         Text("EN ÇOK İŞLEM GÖREN 20 COIN", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         Text("BINANCE SPOT  ·  24 SAATLİK HACME GÖRE", color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                         Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            prices.chunked(2).forEachIndexed { index, pair ->
-                                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                    pair.forEach { coin ->
+                            prices.take(20).chunked(3).forEach { rowCoins ->
+                                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    rowCoins.forEach { coin ->
                                         Card(Modifier.weight(1f).fillMaxHeight(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(10.dp)) {
-                                            Column(Modifier.fillMaxSize().padding(horizontal = 9.dp, vertical = 5.dp), verticalArrangement = Arrangement.Center) {
-                                                Text(coin.first, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                                                Text(coin.second, color = Green, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                                                Text("Hacim  " + coin.third, color = Muted, fontSize = 8.sp, maxLines = 1)
+                                            Column(Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 6.dp), verticalArrangement = Arrangement.Center) {
+                                                Text(coin.first, color = White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                                Spacer(Modifier.height(4.dp))
+                                                Text(coin.second, color = Green, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                                Spacer(Modifier.height(3.dp))
+                                                Text(coin.third, color = Muted, fontSize = 7.sp, maxLines = 1)
                                             }
                                         }
                                     }
-                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                    repeat(3 - rowCoins.size) { Spacer(Modifier.weight(1f)) }
                                 }
                             }
                         }
