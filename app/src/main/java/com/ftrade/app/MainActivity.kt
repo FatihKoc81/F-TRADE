@@ -150,11 +150,11 @@ fun FTradeScreen() {
             containerColor = Bg,
             bottomBar = {
                 NavigationBar(containerColor = Color(0xFF101620), tonalElevation = 0.dp) {
-                    listOf("ÖZET", "ANALİZ", "PİYASA", "PORTFÖY").forEachIndexed { index, label ->
+                    listOf("ÖZET", "ANALİZ", "PORTFÖY", "PİYASA").forEachIndexed { index, label ->
                         NavigationBarItem(
                             selected = selectedTab == index,
                             onClick = { selectedTab = index },
-                            icon = { Text(listOf("⌂", "⌁", "↗", "▤")[index], fontSize = 18.sp) },
+                            icon = { Text(listOf("⌂", "⌁", "▤", "↗")[index], fontSize = 18.sp) },
                             label = { Text(label, fontSize = 9.sp, fontWeight = FontWeight.Bold) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = Green,
@@ -272,6 +272,31 @@ fun FTradeScreen() {
                         }
                     }
                     2 -> {
+                        Text("PORTFÖY  ·  SANAL HESAP", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(13.dp)) {
+                                Text("TOPLAM NAKİT", color = Muted, fontSize = 9.sp)
+                                Text("$cash USDT", color = White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                                Text("Açık pozisyon: ${positions.size}  ·  Son işlem: $tradeCount", color = Muted, fontSize = 10.sp)
+                            }
+                        }
+                        Text("AÇIK POZİSYONLAR", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Card(Modifier.weight(1f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                if (positions.isEmpty()) Text("Henüz açık sanal pozisyon yok.", color = Muted, fontSize = 10.sp)
+                                else positions.take(5).forEach { Text(it, color = Green, fontSize = 11.sp) }
+                            }
+                        }
+                        Text("SON İŞLEMLER", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Card(Modifier.weight(1f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (trades.isEmpty()) Text("Henüz işlem gerçekleşmedi.", color = Muted, fontSize = 10.sp)
+                                else trades.take(5).forEach { Text(it, color = Muted, fontSize = 10.sp, maxLines = 1) }
+                            }
+                        }
+                        if (lastError.isNotBlank()) Text("SON HATA: $lastError", color = Color(0xFFFFB86B), fontSize = 9.sp, maxLines = 2)
+                    }
+                    else -> {
                         Text("EN ÇOK İŞLEM GÖREN 100 COIN", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         Text("BINANCE SPOT  ·  24 SAATLİK HACME GÖRE", color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                         LazyColumn(
@@ -299,31 +324,7 @@ fun FTradeScreen() {
                         }
                         Text("Binance Spot · 24 saatlik USDT hacmine göre ilk 100 · Otomatik yenilenir", color = Muted, fontSize = 8.sp, maxLines = 1)
                     }
-                    else -> {
-                        Text("PORTFÖY  ·  SANAL HESAP", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
-                            Column(Modifier.fillMaxWidth().padding(13.dp)) {
-                                Text("TOPLAM NAKİT", color = Muted, fontSize = 9.sp)
-                                Text("$cash USDT", color = White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                                Text("Açık pozisyon: ${positions.size}  ·  Son işlem: $tradeCount", color = Muted, fontSize = 10.sp)
-                            }
-                        }
-                        Text("AÇIK POZİSYONLAR", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Card(Modifier.weight(1f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
-                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                if (positions.isEmpty()) Text("Henüz açık sanal pozisyon yok.", color = Muted, fontSize = 10.sp)
-                                else positions.take(5).forEach { Text(it, color = Green, fontSize = 11.sp) }
-                            }
-                        }
-                        Text("SON İŞLEMLER", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Card(Modifier.weight(1f).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
-                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (trades.isEmpty()) Text("Henüz işlem gerçekleşmedi.", color = Muted, fontSize = 10.sp)
-                                else trades.take(5).forEach { Text(it, color = Muted, fontSize = 10.sp, maxLines = 1) }
-                            }
-                        }
-                        if (lastError.isNotBlank()) Text("SON HATA: $lastError", color = Color(0xFFFFB86B), fontSize = 9.sp, maxLines = 2)
-                    }
+
                 }
             }
         }
