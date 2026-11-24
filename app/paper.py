@@ -227,6 +227,8 @@ class PaperEngine:
     def __init__(self):
         self.store = Store()
         self.lock = asyncio.Lock()
+        self.last_analysis = {}
+        self.last_scan_failures = []
 
     async def candles_limited(self, client, symbol, semaphore):
         async with semaphore:
@@ -273,6 +275,9 @@ class PaperEngine:
                     market[symbol] = rows
             if not market:
                 raise RuntimeError("Binance mum verisi alınamadı: " + "; ".join(failures))
+            analyses = {s: analyze(rows) for s, rows in market.items()}
+            self.last_analysis = analyses
+            self.last_scan_failures = failures
             marks = {s: rows[-1][4] for s, rows in market.items() if rows}
             equity = cash + sum(p["qty"] * marks.get(s, p["entry"])
                                 for s, p in positions.items())
@@ -291,8 +296,8 @@ class PaperEngine:
                 elif price >= pos["target"]:
                     reason = "take_profit"
                 else:
-                    analysis = analyze(market[symbol])
-                    if analysis["signal"] == "WAIT" and analysis.get("reason") == "bear_market_filter":
+                    analysis = analyses.get(symbol, {})
+                    if analysis.get("signal") == "WAIT" and analysis.get("reason") == "bear_market_filter":
                         reason = "trend_exit"
                 if reason:
                     execution = price * (1 - SLIPPAGE)
@@ -305,8 +310,8 @@ class PaperEngine:
                 for symbol, rows in market.items():
                     if symbol in positions or len(positions) >= MAX_POSITIONS:
                         continue
-                    a = analyze(rows)
-                    if a["signal"] != "BUY":
+                    a = analyses.get(symbol, {})
+                    if a.get("signal") != "BUY":
                         continue
                     price, vol = a["price"], a["atr"]
                     stop_distance = max(vol * STOP_ATR, price * 0.008)
