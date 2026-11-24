@@ -95,31 +95,18 @@ async def run_paper_once():
 
 @app.get("/agents/status")
 async def agents_status():
-    # Transparent strategy modules based only on Binance spot market data.
-    failures = []
-    async with httpx.AsyncClient(timeout=25) as client:
-        try:
-            ranked = await top_volume_symbols(client, 100)
-            symbols = [item["symbol"] for item in ranked] or list(SYMBOLS)
-        except Exception as exc:
-            failures.append(str(exc)[:160])
-            symbols = list(SYMBOLS)
-        semaphore = asyncio.Semaphore(12)
-        results = await asyncio.gather(*(engine.candles_limited(client, symbol, semaphore) for symbol in symbols), return_exceptions=True)
-    market = {}
-    for symbol, rows in zip(symbols, results):
-        if isinstance(rows, Exception):
-            failures.append(f"{symbol}: {str(rows)[:100]}")
-        elif rows:
-            market[symbol] = analyze(rows)
+    # Reuse the engine's most recent 100-pair scan; the UI must not trigger
+    # another 100 Binance kline requests every time it refreshes.
+    market = engine.last_analysis
+    failures = engine.last_scan_failures
     ready = len(market)
     candidates = [s for s, a in market.items() if a.get("signal") == "BUY"]
     state = engine.store.state()
     status = engine.status()
     risk = status["risk"]
     agents = [
-        {"id":"scanner","name":"SCANNER","state":"WATCHING" if ready else "WAITING","detail":f"{ready}/100 parite tarandı; {len(candidates)} aday"},
-        {"id":"integrity","name":"MARKET CHECK","state":"PASS" if ready == len(symbols) else "PARTIAL","detail":"Binance Spot verisi ve mum geçmişi kontrolü"},
+        {"id":"scanner","name":"SCANNER","state":"WATCHING" if ready else "WAITING","detail":f"{ready}/100 parite son döngüde tarandı; {len(candidates)} alım adayı"},
+        {"id":"integrity","name":"MARKET CHECK","state":"PASS" if ready == 100 else "PARTIAL","detail":"Binance Spot verisi ve mum geçmişi kontrolü"},
         {"id":"signals","name":"SIGNAL ANALYST","state":"ACTIVE" if ready else "WAITING","detail":"EMA, MACD, RSI, ATR ve hacim teyidi"},
         {"id":"momentum","name":"MOMENTUM","state":"ACTIVE" if ready else "WAITING","detail":"Trend ve momentum göstergeleri"},
         {"id":"volume","name":"VOLUME RADAR","state":"ACTIVE" if ready else "WAITING","detail":"5 dakikalık hacim oranı; zincir üstü cüzdan takibi yok"},
@@ -127,7 +114,6 @@ async def agents_status():
         {"id":"executor","name":"PAPER EXECUTOR","state":"PAPER ONLY","detail":"Sanal emirler; gerçek Binance emirleri kapalı"},
         {"id":"equity","name":"EQUITY / LOGGER","state":"ACTIVE","detail":f"Sanal nakit {status['cash_usdt']:.2f} USDT; son döngü {state['last_cycle']}"}
     ]
-    # Per-pair diagnostics make WAIT decisions transparent in the Android app.
     diagnostics = {
         symbol: {
             "signal": analysis.get("signal", "WAIT"),
@@ -146,7 +132,9 @@ async def agents_status():
         "signals": market,
         "candidates": candidates,
         "diagnostics": diagnostics,
-        "scan_universe": 100, "scan_interval_seconds": 60, "scan_failures": failures,\n        "signal_policy": "BUY requires score >= 6/7 and bullish EMA50/200 regime; no forced trades"
+        "scan_universe": 100, "scan_interval_seconds": 60,
+        "scan_failures": failures,
+        "signal_policy": "BUY requires score >= 6/7 and bullish EMA50/200 regime; no forced trades"
     }
 
 @app.get("/")
