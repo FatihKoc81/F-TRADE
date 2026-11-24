@@ -1,4 +1,6 @@
 import asyncio
+import json
+import re
 import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
@@ -40,6 +42,33 @@ async def ticker(symbol: str):
         raise HTTPException(status_code=502, detail="Binance candle feed returned no data")
     return {"symbol": symbol, "price": rows[-1][4], "source": "Binance Spot klines"}
 
+
+
+@app.get("/market/prices")
+async def position_prices(symbols: str):
+    requested = list(dict.fromkeys(
+        item.strip().upper() for item in symbols.split(",")
+        if re.fullmatch(r"[A-Z0-9]{2,20}USDT", item.strip().upper())
+    ))
+    if not requested:
+        return {"source": "Binance Spot ticker price", "items": []}
+    if len(requested) > 20:
+        raise HTTPException(status_code=400, detail="En fazla 20 parite sorgulanabilir")
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.get(
+                "https://api.binance.com/api/v3/ticker/price",
+                params={"symbols": json.dumps(requested)}
+            )
+            response.raise_for_status()
+            rows = response.json()
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Binance anlık fiyatları alınamadı") from exc
+    return {
+        "source": "Binance Spot ticker price",
+        "items": [{"symbol": row["symbol"], "price": float(row["price"])}
+                  for row in rows if row.get("symbol") in requested]
+    }
 
 
 @app.get("/market/top")
