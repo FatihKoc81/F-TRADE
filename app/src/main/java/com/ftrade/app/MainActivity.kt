@@ -272,27 +272,32 @@ fun FTradeScreen() {
                         }
                     }
                     2 -> {
-                        Text("EN ÇOK İŞLEM GÖREN 21 COIN", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("EN ÇOK İŞLEM GÖREN 100 COIN", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         Text("BINANCE SPOT  ·  24 SAATLİK HACME GÖRE", color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                        Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            prices.take(21).chunked(3).forEach { rowCoins ->
-                                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    rowCoins.forEach { coin ->
-                                        Card(Modifier.weight(1f).fillMaxHeight(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(10.dp)) {
-                                            Column(Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 6.dp), verticalArrangement = Arrangement.Center) {
-                                                Text(coin.first, color = White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                                                Spacer(Modifier.height(4.dp))
-                                                Text(coin.second, color = Green, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                                                Spacer(Modifier.height(3.dp))
-                                                Text(coin.third, color = Muted, fontSize = 7.sp, maxLines = 1)
-                                            }
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(prices.take(100)) { coin ->
+                                Card(
+                                    Modifier.fillMaxWidth().height(58.dp),
+                                    colors = CardDefaults.cardColors(containerColor = Panel),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(coin.first, color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(coin.second, color = Green, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text("24s hacim  " + coin.third, color = Muted, fontSize = 8.sp)
                                         }
                                     }
-                                    repeat(3 - rowCoins.size) { Spacer(Modifier.weight(1f)) }
                                 }
                             }
                         }
-                        Text("24 saatlik USDT işlem hacmine göre sıralanır · Otomatik yenilenir", color = Muted, fontSize = 8.sp, maxLines = 1)
+                        Text("Binance Spot · 24 saatlik USDT hacmine göre ilk 100 · Otomatik yenilenir", color = Muted, fontSize = 8.sp, maxLines = 1)
                     }
                     else -> {
                         Text("PORTFÖY  ·  SANAL HESAP", color = White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
