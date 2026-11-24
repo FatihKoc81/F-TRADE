@@ -265,7 +265,7 @@ class PaperEngine:
                     failures.append(f"24h volume ranking: {str(exc)[:100]}")
                     symbols = list(SYMBOLS)
                 semaphore = asyncio.Semaphore(12)
-            fetched = await asyncio.gather(
+                fetched = await asyncio.gather(
                     *(self.candles_limited(client, symbol, semaphore) for symbol in symbols),
                     return_exceptions=True
                 )
@@ -346,7 +346,8 @@ class PaperEngine:
             "last_cycle": state["last_cycle"], "last_error": state["last_error"],
             "risk": {"risk_per_trade": RISK_FRACTION, "max_daily_loss": MAX_DAILY_LOSS,
                      "max_drawdown": MAX_DRAWDOWN, "max_positions": MAX_POSITIONS, "minimum_buy_score": MIN_BUY_SCORE, "temporary_relaxed_entry": True},
-            "scan_universe": 100, "scan_interval_seconds": 60,\n            "strategy": {"name": "balanced_multi_factor",
+            "scan_universe": 100, "scan_interval_seconds": 60,
+            "strategy": {"name": "balanced_multi_factor",
                 "features": ["EMA20/50", "EMA50/200 market regime", "MACD",
                     "RSI14", "ATR14 volatility filter", "volume confirmation"],
                 "stop": "2.2 x ATR", "take_profit": "2R",
