@@ -70,7 +70,7 @@ async def top_market():
         if price > 0 and volume > 0:
             ranked.append({"symbol": symbol, "price": price, "quote_volume_usdt": volume})
     ranked.sort(key=lambda item: item["quote_volume_usdt"], reverse=True)
-    return {"source": "Binance Spot 24h quote volume", "count": min(20, len(ranked)), "items": ranked[:20]}
+    return {"source": "Binance Spot 24h quote volume", "count": min(21, len(ranked)), "items": ranked[:21]}
 
 @app.get("/paper/config")
 async def paper_config():
