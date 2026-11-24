@@ -35,7 +35,8 @@ INTERVAL = "5m"
 START_BALANCE = 1000.0
 FEE_RATE = 0.001
 SLIPPAGE = 0.0005
-MAX_POSITIONS = 3
+MAX_POSITIONS = 5
+MIN_BUY_SCORE = 2  # Temporary relaxed paper-trading threshold
 RISK_FRACTION = 0.005
 MAX_ALLOC_FRACTION = 0.10
 MAX_DAILY_LOSS = 0.03
@@ -215,7 +216,7 @@ def analyze(candles):
         return {"signal": "WAIT", "score": score, "reason": "bear_market_filter",
                 "price": price, "atr": volatility, "rsi": strength,
                 "volume_ratio": volume_ratio}
-    signal = "BUY" if score >= 6 else "WAIT"
+    signal = "BUY" if score >= MIN_BUY_SCORE else "WAIT"
     return {"signal": signal, "score": score, "reason": ",".join(reasons),
             "price": price, "atr": volatility, "rsi": strength,
             "volume_ratio": volume_ratio, "ema20": fast, "ema50": slow,
@@ -344,7 +345,7 @@ class PaperEngine:
             "positions": positions, "recent_trades": trades,
             "last_cycle": state["last_cycle"], "last_error": state["last_error"],
             "risk": {"risk_per_trade": RISK_FRACTION, "max_daily_loss": MAX_DAILY_LOSS,
-                     "max_drawdown": MAX_DRAWDOWN, "max_positions": MAX_POSITIONS},
+                     "max_drawdown": MAX_DRAWDOWN, "max_positions": MAX_POSITIONS, "minimum_buy_score": MIN_BUY_SCORE, "temporary_relaxed_entry": True},
             "scan_universe": 100, "scan_interval_seconds": 60,\n            "strategy": {"name": "balanced_multi_factor",
                 "features": ["EMA20/50", "EMA50/200 market regime", "MACD",
                     "RSI14", "ATR14 volatility filter", "volume confirmation"],
