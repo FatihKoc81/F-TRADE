@@ -34,11 +34,38 @@ Open http://127.0.0.1:8000/health
 ## Configuration
 Copy `.env.example` to `.env`. Never commit secrets. The app does not need an OpenAI key for market data or paper trading. If enabled later, the key is read only from the server environment.
 
-## Initial scope
-1. Binance public ticker/candlestick data.
-2. Configurable virtual wallet.
-3. Deterministic strategy signals (EMA 9/21 and RSI 14).
-4. Simulated execution with configurable fees and slippage.
-5. Risk limits and persistent paper-trade journal.
+## How the engine thinks (v1.5.0)
+Every 60 seconds the engine (`app/paper.py`, brain in `app/brain.py`):
+1. Ranks Binance Spot USDT pairs by 24h volume and loads the last 249 closed 5m candles of the top 100.
+2. Reads the market regime from BTC (EMA50/200). In `risk_off` the entry threshold rises by 0.3 and size halves.
+3. Lets four strategies vote with a conviction 0..1: **trend** (EMA20/50/200 + rising MACD + RSI 50–70),
+   **breakout** (close above the 20-bar high on ≥1.5x volume), **pullback** (RSI turning up from <36 inside an
+   uptrend) and **squeeze** (Bollinger width in its lowest 20% then a close above the upper band).
+4. Score = Σ conviction × learned weight. BUY only if score ≥ learned threshold, the pair is not in a
+   downtrend, ATR is 0.15–3.5% and the target clears fees (≥0.8%). Best scores are bought first.
+5. Size = 0.6% of equity risk × confidence × risk multiplier, capped at 20% of equity; max 5 positions,
+   1h re-entry cooldown after a loss.
+6. Manages exits candle by candle using highs/lows: initial stop (k × ATR), target (R multiple), stop to
+   break-even after +1R, chandelier trailing stop after +1.5R, time exit after 6h without progress,
+   trend exit when the pair turns bearish.
+7. Circuit breakers: −3% in a day pauses entries until the next UTC day; −10% from peak pauses 6h, then the
+   peak is rebased and the risk multiplier restarts at 0.5 (it climbs 0.1 per win, falls 10% per loss).
+
+### Self-improvement
+- **Live learner:** every closed trade's net R multiple is credited to the strategies that voted for it.
+  Weights = exp(1.2 × shrunk expectancy), bounded 0.25–2.5; 8 pseudo-trades at 0R stop early luck from
+  dominating. Losing strategies lose influence automatically, winners gain it.
+- **Walk-forward optimizer:** every 6 hours (or `POST /learning/optimize`) it downloads ~3.5 days of 5m
+  candles for 20 pairs, grid-searches threshold × stop ATR × target R on the first 65%, and adopts the winner
+  (half-way blend) only if it is also profitable on the unseen last 35% and beats the current settings there.
+  Each adoption increments the "generation".
+- `POST /paper/reset` gives a fresh 1,000 USDT wallet but keeps everything learned.
+
+No strategy can guarantee profit. Results are simulated with 0.1% fee and 0.05% slippage per side.
+
+## API
+`/health`, `/paper/status`, `/paper/config`, `/paper/equity`, `POST /paper/auto/start|stop`,
+`POST /paper/run-once`, `POST /paper/reset`, `/learning/status`, `POST /learning/optimize`,
+`/agents/status`, `/market/top`, `/market/prices?symbols=`, `/market/ticker/{symbol}`.
 
 Real-money trading is intentionally absent from this release.

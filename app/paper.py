@@ -1,3 +1,4 @@
+"""Persistent, self-improving paper-trading engine. No exchange order endpoints exist here."""
 import asyncio
 import json
 import os
@@ -7,12 +8,37 @@ from datetime import datetime, timezone
 
 import httpx
 
+from app import brain
+from app.brain import FEE_RATE, SLIPPAGE, STRATEGIES
+
 # Fallback pairs are used only if Binance's 24h ranking endpoint is unavailable.
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
-EXCLUDED_BASES = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE", "USDS"}
+EXCLUDED_BASES = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE", "USDS", "EUR",
+                  "AEUR", "EURI", "XUSD", "USD1", "BFUSD", "PAXG"}
+BINANCE = "https://api.binance.com"
+INTERVAL = "5m"
+START_BALANCE = 1000.0
+MAX_POSITIONS = 5
+RISK_FRACTION = 0.006         # equity risked per trade at full confidence
+MAX_ALLOC_FRACTION = 0.20     # max share of equity in one position
+MIN_NOTIONAL = 5.0
+MAX_DAILY_LOSS = 0.03
+MAX_DRAWDOWN = 0.10
+DRAWDOWN_COOLDOWN = 6 * 3600
+LOSS_COOLDOWN = 3600          # no re-entry into a symbol for 1h after a losing exit
+OPTIMIZE_EVERY = 6 * 3600
+OPTIMIZER_SYMBOLS = 20
+SCAN_INTERVAL = 60
+DB_PATH = os.getenv("PAPER_DB_PATH", "ftrade_paper.sqlite3")
+
+# Back-compat for callers that imported these from paper.py.
+MIN_BUY_SCORE = brain.DEFAULT_PARAMS["threshold"]
+STOP_ATR = brain.DEFAULT_PARAMS["stop_atr"]
+TAKE_PROFIT_R = brain.DEFAULT_PARAMS["tp_r"]
+
 
 async def top_volume_symbols(client, limit=100):
-    response = await client.get("https://api.binance.com/api/v3/ticker/24hr")
+    response = await client.get(f"{BINANCE}/api/v3/ticker/24hr")
     response.raise_for_status()
     ranked = []
     for row in response.json():
@@ -25,25 +51,18 @@ async def top_volume_symbols(client, limit=100):
         try:
             price = float(row.get("lastPrice", 0))
             volume = float(row.get("quoteVolume", 0))
+            change = float(row.get("priceChangePercent", 0))
         except (TypeError, ValueError):
             continue
         if price > 0 and volume > 0:
-            ranked.append({"symbol": symbol, "price": price, "quote_volume_usdt": volume})
+            ranked.append({"symbol": symbol, "price": price, "quote_volume_usdt": volume,
+                           "change_24h_pct": change})
     ranked.sort(key=lambda item: item["quote_volume_usdt"], reverse=True)
     return ranked[:limit]
-INTERVAL = "5m"
-START_BALANCE = 1000.0
-FEE_RATE = 0.001
-SLIPPAGE = 0.0005
-MAX_POSITIONS = 5
-MIN_BUY_SCORE = 2  # Temporary relaxed paper-trading threshold
-RISK_FRACTION = 0.005
-MAX_ALLOC_FRACTION = 0.10
-MAX_DAILY_LOSS = 0.03
-MAX_DRAWDOWN = 0.08
-STOP_ATR = 2.2
-TAKE_PROFIT_R = 2.0
-DB_PATH = os.getenv("PAPER_DB_PATH", "ftrade_paper.sqlite3")
+
+
+def _columns(db, table):
+    return {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
 
 
 class Store:
@@ -71,60 +90,187 @@ class Store:
                 side TEXT NOT NULL, qty REAL NOT NULL, price REAL NOT NULL,
                 fee REAL NOT NULL, pnl REAL NOT NULL, reason TEXT NOT NULL,
                 ts REAL NOT NULL)""")
-            row = db.execute("SELECT id FROM state WHERE id=1").fetchone()
-            if row is None:
-                db.execute("INSERT INTO state VALUES(1, ?, 0, ?, ?, ?, NULL, NULL)",
-                           (START_BALANCE, START_BALANCE,
-                            datetime.now(timezone.utc).date().isoformat(), START_BALANCE))
+            db.execute("""CREATE TABLE IF NOT EXISTS strategy_stats (
+                name TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0,
+                wins INTEGER NOT NULL DEFAULT 0, sum_r REAL NOT NULL DEFAULT 0,
+                gross_win_r REAL NOT NULL DEFAULT 0, gross_loss_r REAL NOT NULL DEFAULT 0,
+                bt_n INTEGER NOT NULL DEFAULT 0, bt_sum_r REAL NOT NULL DEFAULT 0)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS params (
+                key TEXT PRIMARY KEY, value REAL NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS optimizer_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL,
+                adopted INTEGER NOT NULL, params TEXT NOT NULL, report TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS equity (
+                ts REAL PRIMARY KEY, equity REAL NOT NULL, cash REAL NOT NULL)""")
+            # Migrations for databases created by v1.4.x.
+            for name, ddl in (("risk_mult", "REAL NOT NULL DEFAULT 1.0"),
+                              ("halted_until", "REAL NOT NULL DEFAULT 0"),
+                              ("halt_reason", "TEXT"), ("last_optimize", "REAL NOT NULL DEFAULT 0"),
+                              ("regime", "TEXT")):
+                if name not in _columns(db, "state"):
+                    db.execute(f"ALTER TABLE state ADD COLUMN {name} {ddl}")
+            for name, ddl in (("strategies", "TEXT NOT NULL DEFAULT 'legacy'"),
+                              ("risk_usdt", "REAL NOT NULL DEFAULT 0"),
+                              ("initial_stop", "REAL NOT NULL DEFAULT 0"),
+                              ("highest", "REAL NOT NULL DEFAULT 0"),
+                              ("last_bar", "INTEGER NOT NULL DEFAULT 0"),
+                              ("score", "REAL NOT NULL DEFAULT 0")):
+                if name not in _columns(db, "positions"):
+                    db.execute(f"ALTER TABLE positions ADD COLUMN {name} {ddl}")
+            for name, ddl in (("r_multiple", "REAL NOT NULL DEFAULT 0"),
+                              ("strategies", "TEXT NOT NULL DEFAULT ''")):
+                if name not in _columns(db, "trades"):
+                    db.execute(f"ALTER TABLE trades ADD COLUMN {name} {ddl}")
+            db.execute("""UPDATE positions SET initial_stop=stop, highest=entry,
+                risk_usdt=qty*MAX(entry-stop, 0), last_bar=CAST(opened*1000 AS INTEGER)
+                WHERE initial_stop=0""")
+            if db.execute("SELECT id FROM state WHERE id=1").fetchone() is None:
+                db.execute("""INSERT INTO state(id, cash, enabled, peak_equity, day_key,
+                    day_start_equity, last_cycle, last_error) VALUES(1, ?, 0, ?, ?, ?, NULL, NULL)""",
+                    (START_BALANCE, START_BALANCE,
+                     datetime.now(timezone.utc).date().isoformat(), START_BALANCE))
+            for name in STRATEGIES:
+                db.execute("INSERT OR IGNORE INTO strategy_stats(name) VALUES(?)", (name,))
+            for key, value in brain.DEFAULT_PARAMS.items():
+                db.execute("INSERT OR IGNORE INTO params VALUES(?, ?)", (key, value))
 
+    # ---- state
     def state(self):
         with self.connect() as db:
             return dict(db.execute("SELECT * FROM state WHERE id=1").fetchone())
 
-    def set_enabled(self, enabled):
+    def update_state(self, **fields):
+        if not fields:
+            return
+        names = ", ".join(f"{k}=?" for k in fields)
         with self.connect() as db:
-            db.execute("UPDATE state SET enabled=? WHERE id=1", (int(enabled),))
+            db.execute(f"UPDATE state SET {names} WHERE id=1", tuple(fields.values()))
+
+    def set_enabled(self, enabled):
+        self.update_state(enabled=int(enabled))
 
     def set_error(self, error):
-        with self.connect() as db:
-            db.execute("UPDATE state SET last_error=? WHERE id=1", (str(error)[:300],))
+        self.update_state(last_error=str(error)[:300])
 
-    def snapshot(self, cash, enabled, peak, day_key, day_equity, last_cycle, error):
+    # ---- learning
+    def params(self):
         with self.connect() as db:
-            db.execute("""UPDATE state SET cash=?, enabled=?, peak_equity=?,
-                day_key=?, day_start_equity=?, last_cycle=?, last_error=? WHERE id=1""",
-                (cash, int(enabled), peak, day_key, day_equity, last_cycle, error))
+            return {row["key"]: row["value"] for row in db.execute("SELECT * FROM params")}
 
+    def set_params(self, params):
+        with self.connect() as db:
+            for key, value in params.items():
+                db.execute("INSERT OR REPLACE INTO params VALUES(?, ?)", (key, float(value)))
+
+    def strategy_stats(self):
+        with self.connect() as db:
+            return {row["name"]: dict(row) for row in db.execute("SELECT * FROM strategy_stats")}
+
+    def weights(self):
+        return {name: brain.strategy_weight(s["n"], s["sum_r"], s["bt_n"], s["bt_sum_r"])
+                for name, s in self.strategy_stats().items()}
+
+    def set_backtest_stats(self, per_strategy):
+        with self.connect() as db:
+            for name, row in per_strategy.items():
+                db.execute("UPDATE strategy_stats SET bt_n=?, bt_sum_r=? WHERE name=?",
+                           (row["trades"], row["sum_r"], name))
+
+    def record_optimizer(self, report):
+        with self.connect() as db:
+            db.execute("INSERT INTO optimizer_runs(ts, adopted, params, report) VALUES(?,?,?,?)",
+                       (time.time(), int(report.get("adopted", False)),
+                        json.dumps(report.get("params", {})), json.dumps(report)))
+            db.execute("UPDATE state SET last_optimize=? WHERE id=1", (time.time(),))
+
+    def optimizer_runs(self, limit=10):
+        with self.connect() as db:
+            rows = db.execute("SELECT * FROM optimizer_runs ORDER BY id DESC LIMIT ?", (limit,))
+            out = []
+            for row in rows:
+                item = dict(row)
+                item["report"] = json.loads(item["report"])
+                item["params"] = json.loads(item["params"])
+                out.append(item)
+            return out
+
+    def generation(self):
+        with self.connect() as db:
+            return db.execute("SELECT COUNT(*) FROM optimizer_runs WHERE adopted=1").fetchone()[0]
+
+    # ---- equity curve
+    def record_equity(self, equity, cash):
+        now = time.time()
+        with self.connect() as db:
+            last = db.execute("SELECT MAX(ts) FROM equity").fetchone()[0]
+            if last is None or now - last >= 290:
+                db.execute("INSERT OR REPLACE INTO equity VALUES(?,?,?)", (now, equity, cash))
+                db.execute("DELETE FROM equity WHERE ts < ?", (now - 14 * 86400,))
+
+    def equity_curve(self, limit=288):
+        with self.connect() as db:
+            rows = db.execute("SELECT * FROM equity ORDER BY ts DESC LIMIT ?", (limit,))
+            return [dict(x) for x in rows][::-1]
+
+    # ---- positions & trades
     def positions(self):
         with self.connect() as db:
-            return [dict(x) for x in db.execute("SELECT * FROM positions ORDER BY symbol")]
+            return [dict(x) for x in db.execute("SELECT * FROM positions ORDER BY opened")]
 
     def position(self, symbol):
         with self.connect() as db:
             row = db.execute("SELECT * FROM positions WHERE symbol=?", (symbol,)).fetchone()
             return dict(row) if row else None
 
+    def update_position(self, symbol, stop, highest, last_bar):
+        with self.connect() as db:
+            db.execute("UPDATE positions SET stop=?, highest=?, last_bar=? WHERE symbol=?",
+                       (stop, highest, last_bar, symbol))
+
     def trades(self, limit=50):
         with self.connect() as db:
             return [dict(x) for x in db.execute(
                 "SELECT * FROM trades ORDER BY id DESC LIMIT ?", (limit,))]
 
-    def buy(self, symbol, qty, price, fee, stop, target, reason):
+    def trade_totals(self):
+        with self.connect() as db:
+            row = db.execute("""SELECT COUNT(*) AS n,
+                COALESCE(SUM(CASE WHEN side='SELL' THEN pnl END), 0) AS realized,
+                COALESCE(SUM(CASE WHEN side='SELL' THEN 1 END), 0) AS closed,
+                COALESCE(SUM(CASE WHEN side='SELL' AND pnl > 0 THEN 1 END), 0) AS wins,
+                COALESCE(SUM(CASE WHEN side='BUY' THEN qty*price END), 0) AS bought,
+                COALESCE(SUM(fee), 0) AS fees FROM trades""").fetchone()
+            return dict(row)
+
+    def last_loss_exit(self, symbol):
+        with self.connect() as db:
+            row = db.execute("""SELECT MAX(ts) FROM trades WHERE symbol=? AND side='SELL'
+                AND pnl < 0""", (symbol,)).fetchone()
+            return row[0] or 0
+
+    def buy(self, symbol, qty, price, fee, stop, target, reason, strategies="", risk_usdt=0.0,
+            last_bar=0, score=0.0):
         now = time.time()
         with self.connect() as db:
             state = db.execute("SELECT cash FROM state WHERE id=1").fetchone()
             cost = qty * price + fee
             if state["cash"] + 1e-8 < cost:
                 return False
+            if db.execute("SELECT 1 FROM positions WHERE symbol=?", (symbol,)).fetchone():
+                return False
             db.execute("UPDATE state SET cash=cash-? WHERE id=1", (cost,))
-            db.execute("INSERT INTO positions VALUES(?,?,?,?,?,?)",
-                       (symbol, qty, price, stop, target, now))
-            db.execute("""INSERT INTO trades(symbol,side,qty,price,fee,pnl,reason,ts)
-                VALUES(?,?,?,?,?,?,?,?)""",
-                (symbol, "BUY", qty, price, fee, 0.0, reason, now))
+            db.execute("""INSERT INTO positions(symbol, qty, entry, stop, target, opened,
+                strategies, risk_usdt, initial_stop, highest, last_bar, score)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (symbol, qty, price, stop, target, now, strategies, risk_usdt, stop, price,
+                 int(last_bar or now * 1000), score))
+            db.execute("""INSERT INTO trades(symbol,side,qty,price,fee,pnl,reason,ts,strategies)
+                VALUES(?,?,?,?,?,?,?,?,?)""",
+                (symbol, "BUY", qty, price, fee, 0.0, reason, now, strategies))
             return True
 
     def sell(self, symbol, price, reason):
+        """Close a position at an already slippage-adjusted price. Returns (pnl, r) or None."""
         now = time.time()
         with self.connect() as db:
             pos = db.execute("SELECT * FROM positions WHERE symbol=?", (symbol,)).fetchone()
@@ -135,225 +281,318 @@ class Store:
             net = gross - fee
             entry_cost = pos["qty"] * pos["entry"] * (1 + FEE_RATE)
             pnl = net - entry_cost
+            risk = pos["risk_usdt"] or pos["qty"] * max(pos["entry"] - pos["initial_stop"], 0)
+            r_multiple = pnl / risk if risk > 0 else 0.0
             db.execute("UPDATE state SET cash=cash+? WHERE id=1", (net,))
             db.execute("DELETE FROM positions WHERE symbol=?", (symbol,))
-            db.execute("""INSERT INTO trades(symbol,side,qty,price,fee,pnl,reason,ts)
-                VALUES(?,?,?,?,?,?,?,?)""",
-                (symbol, "SELL", pos["qty"], price, fee, pnl, reason, now))
-            return pnl
+            db.execute("""INSERT INTO trades(symbol,side,qty,price,fee,pnl,reason,ts,r_multiple,
+                strategies) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (symbol, "SELL", pos["qty"], price, fee, pnl, reason, now, r_multiple,
+                 pos["strategies"]))
+            # Learner: every strategy that voted for this entry is credited with the outcome.
+            for name in [s for s in (pos["strategies"] or "").split(",") if s in STRATEGIES]:
+                db.execute("""UPDATE strategy_stats SET n=n+1, wins=wins+?, sum_r=sum_r+?,
+                    gross_win_r=gross_win_r+?, gross_loss_r=gross_loss_r+? WHERE name=?""",
+                    (int(pnl > 0), r_multiple, max(r_multiple, 0), max(-r_multiple, 0), name))
+            state = db.execute("SELECT risk_mult FROM state WHERE id=1").fetchone()
+            db.execute("UPDATE state SET risk_mult=? WHERE id=1",
+                       (brain.next_risk_multiplier(state["risk_mult"], pnl > 0),))
+            return pnl, r_multiple
 
-
-def ema(values, period):
-    if len(values) < period:
-        return None
-    alpha = 2.0 / (period + 1)
-    value = sum(values[:period]) / period
-    for x in values[period:]:
-        value = alpha * x + (1 - alpha) * value
-    return value
-
-
-def rsi(values, period=14):
-    changes = [values[i] - values[i-1] for i in range(1, len(values))]
-    if len(changes) < period:
-        return None
-    gains = [max(x, 0) for x in changes[-period:]]
-    losses = [max(-x, 0) for x in changes[-period:]]
-    up, down = sum(gains) / period, sum(losses) / period
-    if down == 0:
-        return 100.0
-    return 100 - 100 / (1 + up / down)
-
-
-def atr(candles, period=14):
-    trs = []
-    for i in range(1, len(candles)):
-        high, low = candles[i][2], candles[i][3]
-        prev = candles[i-1][4]
-        trs.append(max(high-low, abs(high-prev), abs(low-prev)))
-    return sum(trs[-period:]) / min(period, len(trs)) if trs else 0.0
-
-
-def macd_hist(values):
-    if len(values) < 35:
-        return None
-    return (ema(values, 12) - ema(values, 26)) - ema(
-        [ema(values[:i+1], 12) - ema(values[:i+1], 26)
-         for i in range(25, len(values))], 9)
-
-
-def analyze(candles):
-    closes = [c[4] for c in candles]
-    volumes = [c[5] for c in candles]
-    if len(closes) < 80:
-        return {"signal": "WAIT", "score": 0, "reason": "insufficient_history"}
-    fast, slow = ema(closes[-100:], 20), ema(closes[-100:], 50)
-    trend_fast, trend_slow = ema(closes[-220:], 50), ema(closes[-220:], 200)
-    strength = rsi(closes, 14)
-    volatility = atr(candles, 14)
-    mh = macd_hist(closes[-100:])
-    avg_volume = sum(volumes[-21:-1]) / 20
-    volume_ratio = volumes[-1] / avg_volume if avg_volume else 0
-    price = closes[-1]
-    atr_pct = volatility / price if price else 0
-    score = 0
-    reasons = []
-    if fast and slow and fast > slow:
-        score += 2; reasons.append("short_trend_up")
-    if trend_fast and trend_slow and trend_fast > trend_slow:
-        score += 2; reasons.append("long_trend_up")
-    if mh is not None and mh > 0:
-        score += 1; reasons.append("macd_positive")
-    if strength is not None and 48 <= strength <= 67:
-        score += 1; reasons.append("rsi_momentum")
-    if volume_ratio >= 1.15:
-        score += 1; reasons.append("volume_confirmation")
-    if atr_pct > 0.035 or atr_pct < 0.001:
-        return {"signal": "WAIT", "score": score, "reason": "volatility_filter",
-                "price": price, "atr": volatility, "rsi": strength,
-                "volume_ratio": volume_ratio}
-    if trend_fast and trend_slow and trend_fast < trend_slow:
-        return {"signal": "WAIT", "score": score, "reason": "bear_market_filter",
-                "price": price, "atr": volatility, "rsi": strength,
-                "volume_ratio": volume_ratio}
-    signal = "BUY" if score >= MIN_BUY_SCORE else "WAIT"
-    return {"signal": signal, "score": score, "reason": ",".join(reasons),
-            "price": price, "atr": volatility, "rsi": strength,
-            "volume_ratio": volume_ratio, "ema20": fast, "ema50": slow,
-            "trend_50": trend_fast, "trend_200": trend_slow}
+    def reset_account(self):
+        """Fresh 1,000 USDT wallet. Learned strategy statistics and parameters are kept."""
+        today = datetime.now(timezone.utc).date().isoformat()
+        with self.connect() as db:
+            db.execute("DELETE FROM positions")
+            db.execute("DELETE FROM trades")
+            db.execute("DELETE FROM equity")
+            db.execute("""UPDATE state SET cash=?, peak_equity=?, day_key=?, day_start_equity=?,
+                risk_mult=1.0, halted_until=0, halt_reason=NULL, last_error=NULL WHERE id=1""",
+                (START_BALANCE, START_BALANCE, today, START_BALANCE))
 
 
 class PaperEngine:
-    """Conservative, persistent paper-trading engine. No exchange order endpoints."""
-    def __init__(self):
-        self.store = Store()
+    """Self-improving paper-trading engine. No exchange order endpoints."""
+
+    def __init__(self, store=None):
+        self.store = store or Store()
         self.lock = asyncio.Lock()
+        self.optimizing = False
         self.last_analysis = {}
         self.last_scan_failures = []
+        self.marks = {}
+        self.regime = "neutral"
+        self.optimizer_task = None
 
-    async def candles_limited(self, client, symbol, semaphore):
+    async def candles_limited(self, client, symbol, semaphore, limit=250):
         async with semaphore:
-            return await self.candles(client, symbol)
+            return await self.candles(client, symbol, limit)
 
-    async def candles(self, client, symbol):
-        response = await client.get("https://api.binance.com/api/v3/klines",
-            params={"symbol": symbol, "interval": INTERVAL, "limit": 250})
+    async def candles(self, client, symbol, limit=250):
+        response = await client.get(f"{BINANCE}/api/v3/klines",
+            params={"symbol": symbol, "interval": INTERVAL, "limit": limit})
         response.raise_for_status()
-        raw = response.json()
-        # Ignore the currently-forming candle to avoid look-ahead/repainting.
-        rows = raw[:-1]
+        # Drop the still-forming candle to avoid look-ahead/repainting.
+        rows = response.json()[:-1]
         return [[int(x[0]), float(x[1]), float(x[2]), float(x[3]),
                  float(x[4]), float(x[5]), int(x[6])] for x in rows]
 
-    async def cycle(self):
+    async def fetch_market(self):
+        failures = []
+        async with httpx.AsyncClient(timeout=25) as client:
+            try:
+                ranked = await top_volume_symbols(client, 100)
+                symbols = [item["symbol"] for item in ranked] or list(SYMBOLS)
+            except Exception as exc:
+                failures.append(f"24h volume ranking: {str(exc)[:100]}")
+                symbols = list(SYMBOLS)
+            held = [p["symbol"] for p in self.store.positions()]
+            for extra in ["BTCUSDT", *held]:
+                if extra not in symbols:
+                    symbols.append(extra)
+            semaphore = asyncio.Semaphore(12)
+            fetched = await asyncio.gather(
+                *(self.candles_limited(client, s, semaphore) for s in symbols),
+                return_exceptions=True)
+        market = {}
+        for symbol, rows in zip(symbols, fetched):
+            if isinstance(rows, Exception):
+                failures.append(f"{symbol}: {str(rows)[:100]}")
+            elif rows:
+                market[symbol] = rows
+        return market, failures
+
+    async def cycle(self, market=None, now=None):
         async with self.lock:
-            state = self.store.state()
-            cash, peak = state["cash"], state["peak_equity"]
-            today = datetime.now(timezone.utc).date().isoformat()
-            day_key = state["day_key"]
-            day_start = state["day_start_equity"]
-            if today != day_key:
-                day_key, day_start = today, peak
-            positions = {p["symbol"]: p for p in self.store.positions()}
-            market = {}
             failures = []
-            async with httpx.AsyncClient(timeout=25) as client:
-                try:
-                    ranked = await top_volume_symbols(client, 100)
-                    symbols = [item["symbol"] for item in ranked] or list(SYMBOLS)
-                except Exception as exc:
-                    failures.append(f"24h volume ranking: {str(exc)[:100]}")
-                    symbols = list(SYMBOLS)
-                semaphore = asyncio.Semaphore(12)
-                fetched = await asyncio.gather(
-                    *(self.candles_limited(client, symbol, semaphore) for symbol in symbols),
-                    return_exceptions=True
-                )
-            for symbol, rows in zip(symbols, fetched):
-                if isinstance(rows, Exception):
-                    failures.append(f"{symbol}: {str(rows)[:100]}")
-                elif rows:
-                    market[symbol] = rows
+            if market is None:
+                market, failures = await self.fetch_market()
             if not market:
                 raise RuntimeError("Binance mum verisi alınamadı: " + "; ".join(failures))
-            analyses = {s: analyze(rows) for s, rows in market.items()}
-            self.last_analysis = analyses
-            self.last_scan_failures = failures
-            marks = {s: rows[-1][4] for s, rows in market.items() if rows}
-            equity = cash + sum(p["qty"] * marks.get(s, p["entry"])
-                                for s, p in positions.items())
-            peak = max(peak, equity)
-            daily_loss = (day_start - equity) / day_start if day_start else 0
-            drawdown = (peak - equity) / peak if peak else 0
-            halted = daily_loss >= MAX_DAILY_LOSS or drawdown >= MAX_DRAWDOWN
+            self._process(market, failures, now or time.time())
 
-            for symbol, pos in list(positions.items()):
-                price = marks.get(symbol)
-                if price is None:
+    def _process(self, market, failures, now):
+        store = self.store
+        weights, params = store.weights(), store.params()
+        self.regime = brain.market_regime(market.get("BTCUSDT"))
+        feats = {s: brain.features(rows) for s, rows in market.items()}
+        analyses = {s: brain.evaluate(rows, weights, params, self.regime, f=feats[s])
+                    for s, rows in market.items()}
+        self.last_analysis = analyses
+        self.last_scan_failures = failures
+        self.marks = {s: rows[-1][4] for s, rows in market.items()}
+
+        # 1) Manage open positions bar by bar (stop/target/trailing), then time/trend exits.
+        for pos in store.positions():
+            rows = market.get(pos["symbol"])
+            if not rows:
+                continue
+            f = feats[pos["symbol"]]
+            live = dict(pos)
+            exit_price, reason = None, None
+            for i, bar in enumerate(rows):
+                if bar[6] <= pos["last_bar"]:
                     continue
-                reason = None
-                if price <= pos["stop"]:
-                    reason = "stop_loss"
-                elif price >= pos["target"]:
-                    reason = "take_profit"
-                else:
-                    analysis = analyses.get(symbol, {})
-                    if analysis.get("signal") == "WAIT" and analysis.get("reason") == "bear_market_filter":
-                        reason = "trend_exit"
-                if reason:
-                    execution = price * (1 - SLIPPAGE)
-                    self.store.sell(symbol, execution, reason)
+                exit_price, reason = brain.step_exit(live, bar, f["atr"][i], params["stop_atr"])
+                live["last_bar"] = bar[6]
+                if exit_price is not None:
+                    break
+            if exit_price is None:
+                close = rows[-1][4]
+                risk = live["entry"] - live["initial_stop"]
+                held_bars = (rows[-1][6] - pos["opened"] * 1000) / 300000
+                a = analyses.get(pos["symbol"], {})
+                if held_bars >= brain.MAX_HOLD_BARS and close < live["entry"] + 0.3 * risk:
+                    exit_price, reason = close, "time_exit"
+                elif a.get("reason") == "bear_market_filter" and close < (a.get("ema50") or 0):
+                    exit_price, reason = close, "trend_exit"
+            if exit_price is not None:
+                store.sell(pos["symbol"], exit_price * (1 - SLIPPAGE), reason)
+            else:
+                store.update_position(pos["symbol"], live["stop"], live["highest"], live["last_bar"])
 
-            state = self.store.state()
-            cash = state["cash"]
-            positions = {p["symbol"]: p for p in self.store.positions()}
-            if not halted and len(positions) < MAX_POSITIONS:
-                for symbol, rows in market.items():
-                    if symbol in positions or len(positions) >= MAX_POSITIONS:
-                        continue
-                    a = analyses.get(symbol, {})
-                    if a.get("signal") != "BUY":
-                        continue
-                    price, vol = a["price"], a["atr"]
-                    stop_distance = max(vol * STOP_ATR, price * 0.008)
-                    risk_budget = equity * RISK_FRACTION
-                    qty_by_risk = risk_budget / stop_distance
-                    qty_by_cap = (cash * MAX_ALLOC_FRACTION) / (price * (1 + FEE_RATE))
-                    qty = min(qty_by_risk, qty_by_cap)
-                    if qty <= 0:
-                        continue
-                    execution = price * (1 + SLIPPAGE)
-                    fee = qty * execution * FEE_RATE
-                    stop_price = execution - stop_distance
-                    target_price = execution + stop_distance * TAKE_PROFIT_R
-                    if self.store.buy(symbol, qty, execution, fee, stop_price,
-                                      target_price, a["reason"]):
-                        cash = self.store.state()["cash"]
-                        positions[symbol] = self.store.position(symbol)
+        # 2) Account state, circuit breakers.
+        state = store.state()
+        positions = {p["symbol"]: p for p in store.positions()}
+        cash = state["cash"]
+        equity = cash + sum(p["qty"] * self.marks.get(s, p["entry"]) for s, p in positions.items())
+        today = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+        day_key, day_start = state["day_key"], state["day_start_equity"]
+        if today != day_key:
+            day_key, day_start = today, equity
+        peak = max(state["peak_equity"], equity)
+        halted_until, halt_reason = state["halted_until"], state["halt_reason"]
+        risk_mult = state["risk_mult"]
+        if halted_until and now >= halted_until:
+            # Cooldown over: rebase the peak so one old drawdown cannot block trading forever.
+            halted_until, halt_reason, peak = 0, None, equity
+            risk_mult = min(risk_mult, 0.5)
+        drawdown = (peak - equity) / peak if peak else 0
+        daily_loss = (day_start - equity) / day_start if day_start else 0
+        if not halted_until and drawdown >= MAX_DRAWDOWN:
+            halted_until, halt_reason = now + DRAWDOWN_COOLDOWN, "drawdown"
+        halted = bool(halted_until) or daily_loss >= MAX_DAILY_LOSS
+        if daily_loss >= MAX_DAILY_LOSS and not halted_until:
+            halt_reason = "daily_loss"
+        elif not halted_until:
+            halt_reason = None
 
-            state = self.store.state()
-            self.store.snapshot(state["cash"], state["enabled"], peak, day_key,
-                day_start, time.time(), None)
+        # 3) New entries, best score first.
+        if not halted and len(positions) < MAX_POSITIONS:
+            candidates = sorted(
+                ((s, a) for s, a in analyses.items()
+                 if a.get("signal") == "BUY" and s not in positions),
+                key=lambda item: item[1]["score"], reverse=True)
+            for symbol, a in candidates:
+                if len(positions) >= MAX_POSITIONS:
+                    break
+                if now - store.last_loss_exit(symbol) < LOSS_COOLDOWN:
+                    continue
+                price, vol = a["price"], a["atr"]
+                stop_distance = max(vol * params["stop_atr"], price * 0.006)
+                confidence = min(1.5, a["score"] / max(a["threshold"], 0.1))
+                regime_mult = 0.5 if self.regime == "risk_off" else 1.0
+                risk_budget = equity * RISK_FRACTION * risk_mult * regime_mult * confidence
+                execution = price * (1 + SLIPPAGE)
+                qty = min(risk_budget / stop_distance,
+                          equity * MAX_ALLOC_FRACTION / execution,
+                          cash / (execution * (1 + FEE_RATE)))
+                if qty <= 0 or qty * execution < MIN_NOTIONAL:
+                    continue
+                fee = qty * execution * FEE_RATE
+                strategies = ",".join(a["strategies"].keys())
+                if store.buy(symbol, qty, execution, fee, execution - stop_distance,
+                             execution + stop_distance * params["tp_r"], a["reason"],
+                             strategies, qty * stop_distance, a.get("close_time", 0),
+                             a["score"]):
+                    cash = store.state()["cash"]
+                    positions[symbol] = store.position(symbol)
 
+        state = store.state()
+        equity = state["cash"] + sum(p["qty"] * self.marks.get(p["symbol"], p["entry"])
+                                     for p in store.positions())
+        store.update_state(peak_equity=max(peak, equity), day_key=day_key,
+                           day_start_equity=day_start, last_cycle=now, last_error=None,
+                           halted_until=halted_until, halt_reason=halt_reason,
+                           risk_mult=risk_mult, regime=self.regime)
+        store.record_equity(equity, state["cash"])
+
+    # ---- self-improvement
+    def optimize_due(self, now=None):
+        return (now or time.time()) - self.store.state()["last_optimize"] >= OPTIMIZE_EVERY
+
+    async def optimize(self):
+        if self.optimizing:
+            return {"adopted": False, "note": "Optimizasyon zaten çalışıyor"}
+        self.optimizing = True
+        try:
+            ranked = sorted(self.last_analysis, key=lambda s: s != "BTCUSDT")[:OPTIMIZER_SYMBOLS]
+            if not ranked:
+                ranked = list(SYMBOLS)
+            async with httpx.AsyncClient(timeout=30) as client:
+                semaphore = asyncio.Semaphore(6)
+                fetched = await asyncio.gather(
+                    *(self.candles_limited(client, s, semaphore, 1000) for s in ranked),
+                    return_exceptions=True)
+            datasets = [rows for rows in fetched if not isinstance(rows, Exception) and rows]
+            return await asyncio.to_thread(self.optimize_on, datasets)
+        finally:
+            self.optimizing = False
+
+    def optimize_on(self, datasets):
+        report = brain.optimize(datasets, self.store.weights(), self.store.params())
+        if report.get("adopted"):
+            self.store.set_params(report["params"])
+        if report.get("per_strategy"):
+            self.store.set_backtest_stats(report["per_strategy"])
+        self.store.record_optimizer(report)
+        return report
+
+    # ---- views
     def status(self):
         state = self.store.state()
-        positions = self.store.positions()
-        trades = self.store.trades()
+        positions = []
+        unrealized = 0.0
+        for p in self.store.positions():
+            mark = self.marks.get(p["symbol"], p["entry"])
+            pnl = p["qty"] * mark * (1 - FEE_RATE) - p["qty"] * p["entry"] * (1 + FEE_RATE)
+            unrealized += pnl
+            positions.append({**p, "mark": mark, "market_value": p["qty"] * mark,
+                              "unrealized_pnl": pnl})
+        totals = self.store.trade_totals()
+        positions_value = sum(p["market_value"] for p in positions)
+        equity = state["cash"] + positions_value
+        params = self.store.params()
         return {
             "mode": "paper-only", "auto_enabled": bool(state["enabled"]),
             "initial_balance_usdt": START_BALANCE, "cash_usdt": round(state["cash"], 4),
-            "positions": positions, "recent_trades": trades,
+            "positions_value_usdt": round(positions_value, 4), "equity_usdt": round(equity, 4),
+            "total_pnl_usdt": round(equity - START_BALANCE, 4),
+            "total_pnl_pct": round((equity - START_BALANCE) / START_BALANCE * 100, 3),
+            "realized_pnl_usdt": round(totals["realized"], 4),
+            "unrealized_pnl_usdt": round(unrealized, 4), "fees_paid_usdt": round(totals["fees"], 4),
+            "closed_trades": totals["closed"], "trade_count": totals["n"],
+            "win_rate": round(totals["wins"] / totals["closed"], 4) if totals["closed"] else None,
+            "positions": positions, "recent_trades": self.store.trades(),
             "last_cycle": state["last_cycle"], "last_error": state["last_error"],
-            "risk": {"risk_per_trade": RISK_FRACTION, "max_daily_loss": MAX_DAILY_LOSS,
-                     "max_drawdown": MAX_DRAWDOWN, "max_positions": MAX_POSITIONS, "minimum_buy_score": MIN_BUY_SCORE, "temporary_relaxed_entry": True},
-            "scan_universe": 100, "scan_interval_seconds": 60,
-            "strategy": {"name": "balanced_multi_factor",
-                "features": ["EMA20/50", "EMA50/200 market regime", "MACD",
-                    "RSI14", "ATR14 volatility filter", "volume confirmation"],
-                "stop": "2.2 x ATR", "take_profit": "2R",
-                "position_sizing": "0.5% equity risk, max 10% cash allocation"},
-            "live_trading_enabled": False
+            "halted": bool(state["halted_until"]) or state["halt_reason"] == "daily_loss",
+            "halt_reason": state["halt_reason"], "regime": state["regime"] or self.regime,
+            "risk": {"risk_per_trade": RISK_FRACTION, "risk_multiplier": round(state["risk_mult"], 3),
+                     "max_daily_loss": MAX_DAILY_LOSS, "max_drawdown": MAX_DRAWDOWN,
+                     "max_positions": MAX_POSITIONS, "minimum_buy_score": params["threshold"]},
+            "scan_universe": 100, "scan_interval_seconds": SCAN_INTERVAL,
+            "strategy": {"name": "adaptive_ensemble", "features": list(brain.STRATEGY_LABELS.values()),
+                         "stop": f"{params['stop_atr']:.2f} x ATR + trailing",
+                         "take_profit": f"{params['tp_r']:.2f}R",
+                         "position_sizing": "0.6% equity risk x confidence x risk multiplier, max 20% equity"},
+            "live_trading_enabled": False,
         }
+
+    def learning(self):
+        stats = self.store.strategy_stats()
+        weights = self.store.weights()
+        runs = self.store.optimizer_runs(5)
+        state = self.store.state()
+        strategies = []
+        for name in STRATEGIES:
+            s = stats[name]
+            strategies.append({
+                "name": name, "label": brain.STRATEGY_LABELS[name],
+                "weight": round(weights[name], 3), "trades": s["n"],
+                "win_rate": round(s["wins"] / s["n"], 4) if s["n"] else None,
+                "expectancy_r": round(s["sum_r"] / s["n"], 4) if s["n"] else None,
+                "profit_factor": round(s["gross_win_r"] / s["gross_loss_r"], 3) if s["gross_loss_r"] else None,
+                "backtest_trades": s["bt_n"],
+                "backtest_expectancy_r": round(s["bt_sum_r"] / s["bt_n"], 4) if s["bt_n"] else None,
+            })
+        return {
+            "generation": self.store.generation(), "params": self.store.params(),
+            "strategies": strategies, "optimizing": self.optimizing,
+            "last_optimize": state["last_optimize"] or None,
+            "next_optimize": (state["last_optimize"] + OPTIMIZE_EVERY) if state["last_optimize"] else None,
+            "runs": [{"ts": r["ts"], "adopted": bool(r["adopted"]), "params": r["params"],
+                      "note": r["report"].get("note"), "train": r["report"].get("train"),
+                      "test": r["report"].get("test"), "symbols": r["report"].get("symbols")}
+                     for r in runs],
+            "regime": state["regime"] or self.regime,
+            "risk_multiplier": round(state["risk_mult"], 3),
+        }
+
+
+# Back-compat helpers used by tests and older imports.
+def ema(values, period):
+    series = brain.ema_series(values, period)
+    return series[-1] if series else None
+
+
+def rsi(values, period=14):
+    series = brain.rsi_series(values, period)
+    return series[-1] if series else None
+
+
+def analyze(candles, weights=None, params=None, regime="neutral"):
+    return brain.evaluate(candles, weights or {s: 1.0 for s in STRATEGIES},
+                          params or dict(brain.DEFAULT_PARAMS), regime)
 
 
 engine = PaperEngine()
@@ -361,10 +600,16 @@ engine = PaperEngine()
 
 async def auto_loop():
     while True:
-        state = engine.store.state()
-        if state["enabled"]:
+        if engine.store.state()["enabled"]:
             try:
                 await engine.cycle()
             except Exception as exc:
                 engine.store.set_error(exc)
-        await asyncio.sleep(60)
+            if engine.optimize_due() and not engine.optimizing:
+                async def run_optimizer():
+                    try:
+                        await engine.optimize()
+                    except Exception as exc:
+                        engine.store.set_error(f"optimizer: {exc}")
+                engine.optimizer_task = asyncio.create_task(run_optimizer())
+        await asyncio.sleep(SCAN_INTERVAL)

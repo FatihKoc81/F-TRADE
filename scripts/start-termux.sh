@@ -20,7 +20,7 @@ fi
 pkill -f '[u]vicorn app.main:app' 2>/dev/null || true
 
 # Önce Python dosyalarının sözdizimini doğrula.
-.venv/bin/python -m py_compile app/main.py app/paper.py app/market.py
+.venv/bin/python -m py_compile app/main.py app/paper.py app/brain.py app/market.py
 
 nohup .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 > ftrade.log 2>&1 < /dev/null &
 SERVER_PID=$!

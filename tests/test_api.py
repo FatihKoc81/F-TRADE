@@ -18,11 +18,35 @@ def test_root_disables_live_trading():
     assert response.json()["live_trading_enabled"] is False
 
 
-def test_paper_config_has_risk_strategy():
+def test_paper_config_has_adaptive_strategy():
     response = client.get("/paper/config")
     assert response.status_code == 200
-    assert response.json()["initial_balance_usdt"] == 1000
-    assert response.json()["strategy"] == "balanced_multi_factor"
+    body = response.json()
+    assert body["initial_balance_usdt"] == 1000
+    assert body["strategy"] == "adaptive_ensemble"
+    assert set(body["params"]) == {"threshold", "stop_atr", "tp_r"}
+
+
+def test_status_reports_equity_breakdown():
+    body = client.get("/paper/status").json()
+    assert body["equity_usdt"] == body["cash_usdt"] + body["positions_value_usdt"]
+    assert body["live_trading_enabled"] is False
+
+
+def test_learning_and_agents_endpoints():
+    learning = client.get("/learning/status").json()
+    assert {s["name"] for s in learning["strategies"]} == {"trend", "breakout", "pullback", "squeeze"}
+    agents = client.get("/agents/status").json()
+    assert len(agents["agents"]) == 8
+    assert agents["live_trading_enabled"] is False
+
+
+def test_reset_and_equity_endpoints():
+    response = client.post("/paper/reset")
+    assert response.status_code == 200
+    assert response.json()["paper"]["cash_usdt"] == 1000
+    assert response.json()["learning_preserved"] is True
+    assert client.get("/paper/equity").json()["points"] == []
 
 
 def test_ema_and_rsi_are_bounded():

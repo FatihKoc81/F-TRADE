@@ -4,7 +4,8 @@ import re
 import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
-from app.paper import auto_loop, engine, SYMBOLS, analyze, top_volume_symbols
+from app.paper import auto_loop, engine, SYMBOLS, top_volume_symbols
+from app import brain
 
 
 @asynccontextmanager
@@ -19,7 +20,7 @@ async def lifespan(app: FastAPI):
         pass
 
 
-app = FastAPI(title="F-TRADE", version="0.3.0",
+app = FastAPI(title="F-TRADE", version="1.5.0",
               description="Research and paper trading only. Live orders disabled.",
               lifespan=lifespan)
 
@@ -82,9 +83,11 @@ async def top_market():
 
 @app.get("/paper/config")
 async def paper_config():
-    return {"initial_balance_usdt": 1000, "strategy": "balanced_multi_factor",
-            "symbols": "dynamic_top_21_by_24h_quote_volume", "scan_interval_seconds": 60,
-            "interval": "5m", "live_trading_enabled": False}
+    return {"initial_balance_usdt": 1000, "strategy": "adaptive_ensemble",
+            "strategies": list(brain.STRATEGIES), "params": engine.store.params(),
+            "symbols": "dynamic_top_100_by_24h_quote_volume", "scan_interval_seconds": 60,
+            "optimize_interval_seconds": 6 * 3600, "interval": "5m",
+            "live_trading_enabled": False}
 
 
 @app.get("/paper/status")
@@ -122,49 +125,94 @@ async def run_paper_once():
     return {"status": "completed", "paper": engine.status()}
 
 
+@app.get("/paper/equity")
+async def paper_equity(limit: int = 288):
+    return {"points": engine.store.equity_curve(max(2, min(limit, 4032)))}
+
+
+@app.post("/paper/reset")
+async def paper_reset():
+    """New 1,000 USDT virtual wallet; learned strategy knowledge is preserved."""
+    async with engine.lock:
+        engine.store.reset_account()
+    return {"status": "reset", "paper": engine.status(), "learning_preserved": True}
+
+
+@app.get("/learning/status")
+async def learning_status():
+    return engine.learning()
+
+
+@app.post("/learning/optimize")
+async def learning_optimize():
+    if engine.optimizing:
+        raise HTTPException(status_code=409, detail="Optimizasyon zaten çalışıyor")
+    try:
+        report = await engine.optimize()
+    except Exception as exc:
+        engine.store.set_error(f"optimizer: {exc}")
+        raise HTTPException(status_code=502, detail=f"Optimizasyon başarısız: {str(exc)[:240]}") from exc
+    return {"status": "completed", "report": report, "learning": engine.learning()}
+
+
 @app.get("/agents/status")
 async def agents_status():
-    # Reuse the engine's most recent 100-pair scan; the UI must not trigger
-    # another 100 Binance kline requests every time it refreshes.
+    # Reuse the engine's most recent scan; the UI must not trigger another 100 Binance
+    # kline requests every time it refreshes.
     market = engine.last_analysis
     failures = engine.last_scan_failures
     ready = len(market)
-    candidates = [s for s, a in market.items() if a.get("signal") == "BUY"]
-    state = engine.store.state()
+    candidates = sorted((s for s, a in market.items() if a.get("signal") == "BUY"),
+                        key=lambda s: market[s].get("score", 0), reverse=True)
     status = engine.status()
+    learning = engine.learning()
     risk = status["risk"]
+    params = learning["params"]
+    best = max(learning["strategies"], key=lambda s: s["weight"])
+    regime_tr = {"risk_on": "Risk iştahı yüksek", "neutral": "Nötr",
+                 "risk_off": "Riskten kaçış (BTC zayıf)"}.get(status["regime"], "Nötr")
     agents = [
-        {"id":"scanner","name":"SCANNER","state":"WATCHING" if ready else "WAITING","detail":f"{ready}/100 parite son döngüde tarandı; {len(candidates)} alım adayı"},
-        {"id":"integrity","name":"MARKET CHECK","state":"PASS" if ready == 100 else "PARTIAL","detail":"Binance Spot verisi ve mum geçmişi kontrolü"},
-        {"id":"signals","name":"SIGNAL ANALYST","state":"ACTIVE" if ready else "WAITING","detail":"EMA, MACD, RSI, ATR ve hacim teyidi"},
-        {"id":"momentum","name":"MOMENTUM","state":"ACTIVE" if ready else "WAITING","detail":"Trend ve momentum göstergeleri"},
-        {"id":"volume","name":"VOLUME RADAR","state":"ACTIVE" if ready else "WAITING","detail":"5 dakikalık hacim oranı; zincir üstü cüzdan takibi yok"},
-        {"id":"sizer","name":"RISK SIZER","state":"ACTIVE","detail":f"İşlem riski %{risk['risk_per_trade']*100:.2f}; en fazla {risk['max_positions']} pozisyon"},
-        {"id":"executor","name":"PAPER EXECUTOR","state":"PAPER ONLY","detail":"Sanal emirler; gerçek Binance emirleri kapalı"},
-        {"id":"equity","name":"EQUITY / LOGGER","state":"ACTIVE","detail":f"Sanal nakit {status['cash_usdt']:.2f} USDT; son döngü {state['last_cycle']}"}
+        {"id": "scanner", "name": "SCANNER", "state": "WATCHING" if ready else "WAITING",
+         "detail": f"{ready} parite tarandı; {len(candidates)} onaylı alım adayı"},
+        {"id": "regime", "name": "PİYASA REJİMİ", "state": (status["regime"] or "neutral").upper(),
+         "detail": f"{regime_tr}; BTC 5dk EMA50/200 yapısı"},
+        {"id": "ensemble", "name": "STRATEJİ KONSEYİ", "state": "ACTIVE" if ready else "WAITING",
+         "detail": f"4 strateji oylar; eşik {params['threshold']:.2f}"},
+        {"id": "learner", "name": "ÖĞRENME MOTORU", "state": f"NESİL {learning['generation']}",
+         "detail": f"En güçlü: {best['name']} (ağırlık {best['weight']:.2f})"},
+        {"id": "optimizer", "name": "OPTİMİZER", "state": "RUNNING" if learning["optimizing"] else "IDLE",
+         "detail": f"Stop {params['stop_atr']:.2f} ATR · hedef {params['tp_r']:.2f}R · 6 saatte bir"},
+        {"id": "sizer", "name": "RISK SIZER", "state": "HALT" if status["halted"] else "ACTIVE",
+         "detail": f"İşlem riski %{risk['risk_per_trade']*100:.2f} x {risk['risk_multiplier']:.2f}; en fazla {risk['max_positions']} pozisyon"},
+        {"id": "executor", "name": "PAPER EXECUTOR", "state": "PAPER ONLY",
+         "detail": "Sanal emir, iz süren stop; gerçek Binance emri yok"},
+        {"id": "equity", "name": "EQUITY / LOGGER", "state": "ACTIVE",
+         "detail": f"Portföy {status['equity_usdt']:.2f} USDT; P/L {status['total_pnl_pct']:+.2f}%"},
     ]
     diagnostics = {
         symbol: {
             "signal": analysis.get("signal", "WAIT"),
             "score": analysis.get("score", 0),
-            "out_of": 7,
+            "out_of": analysis.get("threshold", params["threshold"]),
             "reason": analysis.get("reason", "no_signal"),
             "rsi": analysis.get("rsi"),
             "volume_ratio": analysis.get("volume_ratio"),
         }
-        for symbol, analysis in market.items()
+        for symbol, analysis in sorted(market.items(), key=lambda kv: kv[1].get("score", 0),
+                                       reverse=True)[:12]
     }
     return {
         "mode": "paper-only",
         "live_trading_enabled": False,
         "agents": agents,
-        "signals": market,
         "candidates": candidates,
         "diagnostics": diagnostics,
         "scan_universe": 100, "scan_interval_seconds": 60,
-        "scan_failures": failures,
-        "signal_policy": "TEMPORARY: BUY requires score >= 2/7 and bullish EMA50/200 regime; max 5 open positions; no forced trades"
+        "scan_failures": failures[:20],
+        "signal_policy": "BUY requires weighted ensemble score >= learned threshold, bullish "
+                         "EMA50/200 regime, fee-clearing target; max 5 open positions"
     }
+
 
 @app.get("/")
 async def root():
