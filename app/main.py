@@ -22,7 +22,7 @@ async def lifespan(app: FastAPI):
         pass
 
 
-app = FastAPI(title="F-TRADE", version="1.7.0",
+app = FastAPI(title="F-TRADE", version="1.8.0",
               description="Research and paper trading only. Live orders disabled.",
               lifespan=lifespan)
 

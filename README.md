@@ -105,3 +105,17 @@ Real-money trading is intentionally absent from this release.
 - **Termux server:** "TERMUX SUNUCUSUNU GÜNCELLE" calls `POST /system/update`, which runs
   `git pull --ff-only` and restarts the server through `scripts/start-termux.sh`. A server older than
   1.5.2 lacks this endpoint; update it once by hand: `cd ~/F-TRADE && git pull && bash scripts/start-termux.sh`.
+
+### Strategy and agent fixes (v1.8.0)
+- **No longs while BTC is in `risk_off`** (EMA50 < EMA200 and close < EMA50): v1.7 only raised the threshold
+  by 0.3 and kept buying altcoins into a falling market.
+- **Relative strength:** a coin whose 9 h return (36 × 15m) lags BTC's is skipped (`weak_vs_btc`).
+- **Fewer, larger moves:** the target must be ≥ 1.5% (was 1.2%, ~5× the 0.3% round-trip cost) and a losing
+  symbol cannot be re-entered for 4 h (was 1 h).
+- **Thin pairs dropped:** pairs with fewer than 5,000 trades in 24 h are skipped even inside the top 100.
+- **Performans Müdürü really benches bots now:** a bot with ≥ 10 trades is benched while its shrunk
+  expectancy is below −0.15R. The v1.7 rule (weight ≤ 0.35 ≈ −0.9R/trade) was unreachable with a −1R stop,
+  so no bot was ever benched.
+- App: the left card shows total equity (it showed cash next to the equity P/L), the candle decoration no
+  longer covers the balance, current price is red when below the entry, "İşlem Sayısı" instead of
+  "Son İşlem", the trade list title shows `listed / total`, and "Toplam Alım Hacmi" uses the server total.
