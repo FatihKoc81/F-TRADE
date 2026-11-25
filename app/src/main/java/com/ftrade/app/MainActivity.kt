@@ -100,6 +100,7 @@ private class UiState {
     var winRate by mutableStateOf<Double?>(null)
     var closedTrades by mutableIntStateOf(0)
     var tradeCount by mutableIntStateOf(0)
+    var bought by mutableDoubleStateOf(Double.NaN)
     var halted by mutableStateOf(false)
     var haltReason by mutableStateOf("")
     var regime by mutableStateOf("neutral")
@@ -170,7 +171,7 @@ private fun JSONObject.optDoubleOrNull(key: String): Double? =
     if (isNull(key) || !has(key)) null else optDouble(key).takeUnless { it.isNaN() }
 
 private const val BINANCE = "https://api.binance.com"
-private const val REQUIRED_SERVER = "1.7.0"
+private const val REQUIRED_SERVER = "1.8.0"
 private val STABLE_BASES = setOf("USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE", "USDS", "EUR",
     "AEUR", "EURI", "XUSD", "USD1", "BFUSD", "PAXG")
 
@@ -248,6 +249,7 @@ private suspend fun refresh(ui: UiState) {
         // Totals are computed from the trade list too, so older servers still show them.
         val sells = ui.trades.filter { it.side == "SELL" }
         ui.tradeCount = if (paper.has("trade_count")) paper.optInt("trade_count") else ui.trades.size
+        ui.bought = paper.optDouble("bought_usdt", Double.NaN)
         ui.closedTrades = if (paper.has("closed_trades")) paper.optInt("closed_trades") else sells.size
         ui.realized = if (paper.has("realized_pnl_usdt")) paper.optDouble("realized_pnl_usdt") else sells.sumOf { it.pnl }
         ui.winRate = paper.optDoubleOrNull("win_rate")
@@ -390,6 +392,9 @@ private fun reasonTr(reason: String) = when {
     reason == "fee_filter" -> "hedef komisyonu karşılamıyor"
     reason == "no_setup" -> "kurulum yok"
     reason == "insufficient_history" -> "yetersiz geçmiş"
+    reason == "risk_off_regime" -> "BTC düşüşte, alım yok"
+    reason == "weak_vs_btc" -> "BTC'den zayıf"
+    reason.startsWith("solo:") -> "tek bot: " + reason.removePrefix("solo:")
     reason.startsWith("weak:") -> "zayıf: " + reason.removePrefix("weak:")
     else -> reason
 }
@@ -839,12 +844,12 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
         SectionTitle("PORTFÖY  ·  SANAL HESAP", R.drawable.ic_nav_portfolio)
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GlowCard(Modifier.weight(1.35f).fillMaxHeight(), padding = 10.dp) {
-                Box {
-                    CandleDecoration(Modifier.align(Alignment.CenterEnd).width(40.dp).height(60.dp))
-                    Column {
-                        Text("TOPLAM NAKİT (VARLIK)", color = White.copy(alpha = 0.85f), fontSize = 9.sp, fontWeight = FontWeight.SemiBold, lineHeight = 11.sp)
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Column(Modifier.weight(1f)) {
+                        Text("TOPLAM VARLIK", color = White.copy(alpha = 0.85f), fontSize = 9.sp, fontWeight = FontWeight.SemiBold, lineHeight = 11.sp)
                         Spacer(Modifier.height(2.dp))
-                        Text("${fmt2(ui.cash)} USDT", color = White, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, lineHeight = 24.sp)
+                        Text("${fmt2(ui.equity)} USDT", color = White, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1,
+                            lineHeight = 24.sp, softWrap = false, overflow = TextOverflow.Clip)
                         Spacer(Modifier.height(2.dp))
                         Text("Başlangıç: ${fmt2(START_BALANCE)} USDT", color = White.copy(alpha = 0.8f), fontSize = 9.sp, lineHeight = 11.sp)
                         Spacer(Modifier.height(4.dp))
@@ -852,6 +857,8 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
                         Text("${if (ui.totalPnl >= 0) "↑" else "↓"} ${signed(ui.totalPnl)} USDT  (${signed(pct)}%)",
                             color = pnlColor(ui.totalPnl), fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1, lineHeight = 14.sp)
                     }
+                    // Decoration sits beside the numbers, never behind them.
+                    CandleDecoration(Modifier.padding(start = 4.dp).width(28.dp).height(44.dp))
                 }
             }
             GlowCard(Modifier.weight(1f).fillMaxHeight(), padding = 8.dp) {
@@ -859,15 +866,17 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
                     Icon(painterResource(R.drawable.ic_coins), null, tint = NeonSoft, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Column {
-                        Text("PORTFÖY DEĞERİ", color = White.copy(alpha = 0.85f), fontSize = 8.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, lineHeight = 10.sp)
-                        Text("${fmt2(ui.equity)} USDT", color = NeonSoft, fontSize = 14.sp, fontWeight = FontWeight.Black, maxLines = 1, lineHeight = 16.sp)
+                        Text("KULLANILABİLİR NAKİT", color = White.copy(alpha = 0.85f), fontSize = 8.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, lineHeight = 10.sp)
+                        Text("${fmt2(ui.cash)} USDT", color = NeonSoft, fontSize = 14.sp, fontWeight = FontWeight.Black, maxLines = 1, lineHeight = 16.sp)
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 3.dp), color = Line)
                 InlineStat("Açık Pozisyon:", ui.positions.size.toString())
-                InlineStat("Son İşlem:", ui.tradeCount.toString())
+                InlineStat("İşlem Sayısı:", ui.tradeCount.toString())
                 InlineStat("Gerçekleşen P/L:", "${fmt2(ui.realized)} USDT", if (ui.realized < 0) Down else White)
                 InlineStat("Açık P/L:", "${signed(ui.openPnl)} USDT", if (ui.openPnl < 0) Down else Up)
+                // Açık P/L already deducts the selling fee; the total above is at market value.
+                InlineStat("Satış ücr. dahil:", "${signed(ui.realized + ui.openPnl)} USDT", pnlColor(ui.realized + ui.openPnl))
             }
         }
 
@@ -895,7 +904,7 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
                             }
                             Cell(qty(p.qty), 0.9f)
                             Cell(price(p.entry), 1f)
-                            Cell(price(p.current), 1f, Up)
+                            Cell(price(p.current), 1f, if (p.current >= p.entry) Up else Down)
                             Cell(fmt2(p.value), 1f, White, FontWeight.Bold)
                             Box(Modifier.weight(1.05f), contentAlignment = Alignment.CenterEnd) { PnlChip(p.pnl, p.pnlPct) }
                         }
@@ -908,7 +917,8 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
             }
         }
 
-        SectionTitle("SON İŞLEMLER (${ui.trades.size})", R.drawable.ic_history)
+        SectionTitle(if (ui.tradeCount > ui.trades.size) "SON İŞLEMLER (${ui.trades.size} / ${ui.tradeCount})"
+            else "SON İŞLEMLER (${ui.trades.size})", R.drawable.ic_history)
         // Takes the remaining height so "Alım Toplamı" sits just above the bottom navigation.
         GlowCard(Modifier.weight(1f).fillMaxWidth(), padding = 0.dp) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -931,8 +941,9 @@ private fun PortfolioScreen(ui: UiState, modifier: Modifier = Modifier) {
                 }
             }
             Box(Modifier.padding(6.dp)) {
-                val bought = ui.trades.filter { it.side == "BUY" }.sumOf { it.qty * it.price }
-                TotalBar("Alım Toplamı", "${fmt2(bought)} USDT", R.drawable.ic_sigma)
+                // All buys since the start (server total), not only the 50 rows listed above.
+                val bought = ui.bought.takeUnless { it.isNaN() } ?: ui.trades.filter { it.side == "BUY" }.sumOf { it.qty * it.price }
+                TotalBar("Toplam Alım Hacmi", "${fmt2(bought)} USDT", R.drawable.ic_sigma)
             }
         }
     }
@@ -1026,7 +1037,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.summaryTab(ui: UiStat
             Text(if (ui.candidates.isEmpty()) "Şu anda onaylı alım adayı yok — motor zorla işlem açmaz." else ui.candidates.joinToString("  ·  "),
                 color = if (ui.candidates.isEmpty()) Muted else Up, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
-            Text("Piyasa rejimi: " + when (ui.regime) { "risk_on" -> "Risk iştahı yüksek"; "risk_off" -> "Riskten kaçış (BTC zayıf, eşik yükseltildi)"; else -> "Nötr" },
+            Text("Piyasa rejimi: " + when (ui.regime) { "risk_on" -> "Risk iştahı yüksek"; "risk_off" -> "Riskten kaçış (BTC zayıf, yeni alım yok)"; else -> "Nötr" },
                 color = NeonSoft, fontSize = 11.sp)
             Text("Komisyon ödenen: ${fmt2(ui.fees)} USDT", color = Muted, fontSize = 10.sp)
             Spacer(Modifier.height(6.dp))
@@ -1083,7 +1094,7 @@ private fun SpreadRadar(spreads: JSONObject?) {
         }
         Spacer(Modifier.height(6.dp))
         if (spreads == null || spreads.optDoubleOrNull("binance") == null) {
-            Text("Sunucu v1.7.0 ve motor çalışınca görünür.", color = Muted, fontSize = 10.sp)
+            Text("Sunucu v1.8.0 ve motor çalışınca görünür.", color = Muted, fontSize = 10.sp)
         } else {
             listOf(Triple("Binance", spreads.optDoubleOrNull("binance"), null as Double?),
                    Triple("Bybit", spreads.optDoubleOrNull("bybit"), spreads.optDoubleOrNull("bybit_pct")),
@@ -1118,7 +1129,7 @@ private fun DexRadarCard(ui: UiState, onDex: (String) -> Unit) {
             Text("● $label", color = when (label) { "ÇALIŞIYOR" -> Up; "İPTAL" -> Down; else -> Muted }, fontSize = 11.sp, fontWeight = FontWeight.Black)
         }
         if (d == null) {
-            Text("Termux sunucusu v1.7.0 gerekiyor (ÖZET > GÜNCELLEME).", color = Warn, fontSize = 10.sp)
+            Text("Termux sunucusu v1.8.0 gerekiyor (ÖZET > GÜNCELLEME).", color = Warn, fontSize = 10.sp)
             return@GlowCard
         }
         Spacer(Modifier.height(6.dp))

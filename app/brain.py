@@ -37,7 +37,7 @@ PARAM_GRID = {
 PRIOR_TRADES = 8          # Bayesian shrinkage: a strategy needs evidence to gain weight.
 WEIGHT_MIN, WEIGHT_MAX = 0.25, 2.5
 MAX_HOLD_BARS = 48        # 12 hours on 15m candles
-MIN_TARGET_PCT = 0.012    # target must clear round-trip fees + slippage several times
+MIN_TARGET_PCT = 0.015    # target must clear round-trip fees + slippage (~0.3%) five times
 SOLO_FACTOR = 1.3         # a single bot needs 30% more score than a confluence of 2+ bots
 
 
@@ -219,7 +219,7 @@ def strategy_convictions(f, i):
 
 
 def market_regime(btc_candles):
-    """'risk_on' / 'neutral' / 'risk_off' from BTC 5m structure."""
+    """'risk_on' / 'neutral' / 'risk_off' from BTC 15m structure (EMA50/200)."""
     if not btc_candles or len(btc_candles) < MIN_HISTORY:
         return "neutral"
     f = features(btc_candles)
@@ -234,8 +234,11 @@ def market_regime(btc_candles):
     return "neutral"
 
 
-def evaluate(candles, weights, params, regime="neutral", f=None, i=None, threshold_boost=0.0):
-    """Ensemble decision for bar i (default: last closed candle)."""
+def evaluate(candles, weights, params, regime="neutral", f=None, i=None, threshold_boost=0.0,
+             btc_roc36=None):
+    """Ensemble decision for bar i (default: last closed candle).
+
+    btc_roc36: BTC's 9h return; when given, a coin must not lag BTC (relative strength)."""
     if len(candles) < MIN_HISTORY:
         return {"signal": "WAIT", "score": 0.0, "reason": "insufficient_history",
                 "strategies": {}, "threshold": params["threshold"]}
@@ -246,7 +249,7 @@ def evaluate(candles, weights, params, regime="neutral", f=None, i=None, thresho
     contributions = {s: round(conv[s] * weights.get(s, 1.0), 4) for s in STRATEGIES
                      if conv[s] > 0 and weights.get(s, 1.0) > 0}
     score = round(sum(contributions.values()), 4)
-    threshold = params["threshold"] + (0.3 if regime == "risk_off" else 0.0) + threshold_boost
+    threshold = params["threshold"] + threshold_boost
     base = {"price": price, "atr": vol, "rsi": f["rsi"][i], "volume_ratio": f["vol_ratio"][i],
             "ema20": f["ema20"][i], "ema50": f["ema50"][i], "trend_200": f["ema200"][i],
             "score": score, "threshold": round(threshold, 3), "strategies": contributions,
@@ -257,6 +260,12 @@ def evaluate(candles, weights, params, regime="neutral", f=None, i=None, thresho
     if f["ema50"][i] is not None and f["ema200"][i] is not None and f["ema50"][i] < f["ema200"][i]:
         return {**base, "signal": "WAIT", "reason": "bear_market_filter"}
     target_pct = vol * params["stop_atr"] * params["tp_r"] / price
+    if contributions and regime == "risk_off":
+        # Altcoins rarely hold a long while BTC is in a downtrend; stand aside entirely.
+        return {**base, "signal": "WAIT", "reason": "risk_off_regime"}
+    roc36 = f["roc36"][i]
+    if contributions and btc_roc36 is not None and roc36 is not None and roc36 < btc_roc36:
+        return {**base, "signal": "WAIT", "reason": "weak_vs_btc"}
     if contributions and target_pct < MIN_TARGET_PCT:
         return {**base, "signal": "WAIT", "reason": "fee_filter"}
     if not contributions:
@@ -270,14 +279,18 @@ def evaluate(candles, weights, params, regime="neutral", f=None, i=None, thresho
 
 
 # ---------------------------------------------------------------- learner
-def strategy_weight(n, sum_r, bt_n=0, bt_sum_r=0.0):
-    """Shrunk expectancy (R per trade) mapped to a bounded weight.
+def shrunk_expectancy(n, sum_r, bt_n=0, bt_sum_r=0.0):
+    """Expectancy (R per trade) shrunk toward 0.
 
     Live paper trades count fully, backtest trades count half; PRIOR_TRADES pseudo-trades
-    at 0R keep a strategy near weight 1 until it has evidence either way.
+    at 0R keep a strategy neutral until it has evidence either way.
     """
-    mean = (sum_r + 0.5 * bt_sum_r) / (n + 0.5 * bt_n + PRIOR_TRADES)
-    return max(WEIGHT_MIN, min(WEIGHT_MAX, math.exp(1.2 * mean)))
+    return (sum_r + 0.5 * bt_sum_r) / (n + 0.5 * bt_n + PRIOR_TRADES)
+
+
+def strategy_weight(n, sum_r, bt_n=0, bt_sum_r=0.0):
+    """Shrunk expectancy mapped to a bounded weight."""
+    return max(WEIGHT_MIN, min(WEIGHT_MAX, math.exp(1.2 * shrunk_expectancy(n, sum_r, bt_n, bt_sum_r))))
 
 
 def next_risk_multiplier(current, won):

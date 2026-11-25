@@ -28,12 +28,15 @@ MIN_NOTIONAL = 5.0
 MAX_DAILY_LOSS = 0.03
 MAX_DRAWDOWN = 0.10
 DRAWDOWN_COOLDOWN = 6 * 3600
-LOSS_COOLDOWN = 3600          # no re-entry into a symbol for 1h after a losing exit
+LOSS_COOLDOWN = 4 * 3600      # no re-entry into a symbol for 4h after a losing exit (less churn)
 OPTIMIZE_EVERY = 6 * 3600
 MAX_EXPOSURE = 0.85           # Risk Müdürü: at most 85% of equity invested
 MAX_PUMP_24H = 30.0           # Risk Müdürü: do not chase coins up more than 30% in 24h
 SUSPEND_MIN_TRADES = 10       # Performans Müdürü: bots need evidence before suspension
-SUSPEND_WEIGHT = 0.35         # ... and are benched below this weight until they recover
+SUSPEND_EXPECTANCY = -0.15    # ... and are benched while their shrunk expectancy is below -0.15R.
+# (v1.7 benched at weight <= 0.35, i.e. about -0.9R per trade after shrinkage: with a -1R stop
+# that was unreachable, so no bot was ever benched.)
+MIN_TRADES_24H = 5000         # skip thin pairs (few trades in 24h) even inside the top 100
 MAX_CEX_SLIPPAGE = 0.005      # Risk Müdürü: order-book fill must cost less than 0.5%
 KILL_FRACTION = 0.5           # hard stop: equity at half of the start disables the engine
 OPTIMIZER_SYMBOLS = 20
@@ -61,7 +64,10 @@ async def top_volume_symbols(client, limit=100):
             price = float(row.get("lastPrice", 0))
             volume = float(row.get("quoteVolume", 0))
             change = float(row.get("priceChangePercent", 0))
+            count = int(row.get("count", MIN_TRADES_24H))
         except (TypeError, ValueError):
+            continue
+        if count < MIN_TRADES_24H:
             continue
         if price > 0 and volume > 0:
             ranked.append({"symbol": symbol, "price": price, "quote_volume_usdt": volume,
@@ -191,9 +197,9 @@ class Store:
 
         Their weight still includes backtest results, so a bot whose backtests improve
         climbs back above the bar and is reinstated automatically."""
-        stats = self.strategy_stats()
-        return {name for name, w in self.raw_weights().items()
-                if stats[name]["n"] >= SUSPEND_MIN_TRADES and w <= SUSPEND_WEIGHT}
+        return {name for name, s in self.strategy_stats().items()
+                if name in STRATEGIES and s["n"] >= SUSPEND_MIN_TRADES
+                and brain.shrunk_expectancy(s["n"], s["sum_r"], s["bt_n"], s["bt_sum_r"]) < SUSPEND_EXPECTANCY}
 
     def weights(self):
         benched = self.suspended()
@@ -503,9 +509,13 @@ class PaperEngine:
                 boost -= 0.05      # US spot buyers paying up: supportive
             elif premium <= -0.10:
                 boost += 0.10      # US selling pressure: be stricter
-        # Strateji Müdürü: every bot votes, weighted by its learned performance.
+        # Strateji Müdürü: every bot votes, weighted by its learned performance. Coins must
+        # also keep up with BTC over the last 9h (relative strength).
+        btc = feats.get("BTCUSDT")
+        btc_roc = btc["roc36"][-1] if btc and btc["roc36"] else None
         analyses = {s: brain.evaluate(rows, weights, params, self.regime, f=feats[s],
-                                      threshold_boost=boost)
+                                      threshold_boost=boost,
+                                      btc_roc36=None if s == "BTCUSDT" else btc_roc)
                     for s, rows in market.items()}
         return feats, analyses
 
@@ -705,6 +715,7 @@ class PaperEngine:
             "realized_pnl_usdt": round(totals["realized"], 4),
             "unrealized_pnl_usdt": round(unrealized, 4), "fees_paid_usdt": round(totals["fees"], 4),
             "closed_trades": totals["closed"], "trade_count": totals["n"],
+            "bought_usdt": round(totals["bought"], 4),
             "win_rate": round(totals["wins"] / totals["closed"], 4) if totals["closed"] else None,
             "positions": positions, "recent_trades": self.store.trades(),
             "last_cycle": state["last_cycle"], "last_error": state["last_error"],

@@ -228,3 +228,57 @@ def test_interval_change_restarts_learning_but_keeps_wallet(tmp_path):
     store = Store(path)
     assert store.strategy_stats()["trend"]["n"] == 0
     assert store.state()["cash"] == 777 and store.state()["interval"] == "15m"
+
+
+def test_performance_manager_benches_a_realistically_losing_bot(tmp_path):
+    # 20 trades at -0.5R each: v1.7's weight rule (<= 0.35) never benched this bot.
+    engine = _engine(tmp_path)
+    with engine.store.connect() as db:
+        db.execute("UPDATE strategy_stats SET n=20, sum_r=-10 WHERE name='trend'")
+        db.execute("UPDATE strategy_stats SET n=20, sum_r=4 WHERE name='breakout'")
+        db.execute("UPDATE strategy_stats SET n=5, sum_r=-5 WHERE name='squeeze'")
+    benched = engine.store.suspended()
+    assert "trend" in benched
+    assert "breakout" not in benched
+    assert "squeeze" not in benched     # not enough evidence yet
+
+
+def test_no_new_longs_in_risk_off_regime():
+    weights = {s: 1.0 for s in brain.STRATEGIES}
+    normal = brain.evaluate(breakout_candles(), weights, dict(brain.DEFAULT_PARAMS))
+    assert normal["signal"] == "BUY"
+    off = brain.evaluate(breakout_candles(), weights, dict(brain.DEFAULT_PARAMS), regime="risk_off")
+    assert off["signal"] == "WAIT" and off["reason"] == "risk_off_regime"
+
+
+def test_coin_lagging_btc_is_skipped():
+    weights = {s: 1.0 for s in brain.STRATEGIES}
+    up = breakout_candles()
+    f = brain.features(up)
+    coin_roc = f["roc36"][-1]
+    lagging = brain.evaluate(up, weights, dict(brain.DEFAULT_PARAMS), btc_roc36=coin_roc + 0.01)
+    assert lagging["signal"] == "WAIT" and lagging["reason"] == "weak_vs_btc"
+    leading = brain.evaluate(up, weights, dict(brain.DEFAULT_PARAMS), btc_roc36=coin_roc - 0.01)
+    assert leading["signal"] == "BUY"
+
+
+def test_thin_pairs_are_dropped_from_the_universe():
+    import asyncio
+    from app.paper import top_volume_symbols
+
+    class Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return [
+                {"symbol": "AAAUSDT", "lastPrice": "1", "quoteVolume": "9000000", "priceChangePercent": "1", "count": 120000},
+                {"symbol": "THINUSDT", "lastPrice": "60", "quoteVolume": "8000000", "priceChangePercent": "1", "count": 300},
+            ]
+
+    class Client:
+        async def get(self, url):
+            return Resp()
+
+    ranked = asyncio.run(top_volume_symbols(Client()))
+    assert [r["symbol"] for r in ranked] == ["AAAUSDT"]
