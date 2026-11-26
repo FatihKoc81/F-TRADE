@@ -231,7 +231,7 @@ async def dex_stop():
 async def dex_reset():
     """Owner-only re-arm after a cancellation: fresh 1,000 USDT virtual DEX wallet, stopped."""
     async with engine.dex.lock:
-        engine.dex.store.reset()
+        engine.dex.reset()
     return {"status": "reset", "dex": engine.dex.status()}
 
 

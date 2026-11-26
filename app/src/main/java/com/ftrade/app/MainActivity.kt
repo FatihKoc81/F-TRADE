@@ -1146,6 +1146,18 @@ private fun DexRadarCard(ui: UiState, onDex: (String) -> Unit) {
                 Text("Cüzdan yok · çekim 0 · kayma ≤%2", color = Muted, fontSize = 9.sp)
             }
         }
+        d.optJSONObject("realistic")?.let { r ->
+            Spacer(Modifier.height(6.dp))
+            if (r.optBoolean("enabled")) {
+                Text("GERÇEKÇİ MOD · maliyet %${fmt2(r.optDouble("swap_cost_pct"))}/taraf · emir 1 tarama gecikmeli · stop tetik fiyatından iyi dolmaz",
+                    color = NeonSoft, fontSize = 9.sp, lineHeight = 12.sp)
+                if (r.has("trades")) {
+                    val real = r.optDouble("pnl_usdt"); val old = r.optDouble("pnl_old_model_usdt")
+                    Text("Gerçekçi dönem: ${r.optInt("trades")} işlem · ${signed(real)} USDT  ·  eski hesapla ${signed(old)} USDT",
+                        color = pnlColor(real), fontSize = 10.sp, fontWeight = FontWeight.Bold, lineHeight = 13.sp)
+                }
+            } else Text("İYİMSER MOD · maliyet %${fmt2(r.optDouble("swap_cost_pct"))}/taraf", color = Warn, fontSize = 9.sp)
+        }
         if (d.optBoolean("cancelled")) {
             Spacer(Modifier.height(6.dp))
             Text(d.optString("cancel_reason"), color = Down, fontSize = 10.sp, lineHeight = 13.sp)

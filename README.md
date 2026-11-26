@@ -119,3 +119,17 @@ Real-money trading is intentionally absent from this release.
 - App: the left card shows total equity (it showed cash next to the equity P/L), the candle decoration no
   longer covers the balance, current price is red when below the entry, "İşlem Sayısı" instead of
   "Son İşlem", the trade list title shows `listed / total`, and "Toplam Alım Hacmi" uses the server total.
+
+### DEX realistic mode (v1.8.1, default on)
+The v1.7 DEX radar filled at the DexScreener price of the very scan that raised the signal and paid only
+0.3% per side, so its paper profit was optimistic. Realistic mode (`DEX_REALISTIC=1`, the default):
+- **Cost 1.2% per side** (pool fee + priority fee/Jito tip + sandwich/MEV allowance) on top of the
+  constant-product price impact.
+- **One-scan delay:** a buy decided on scan N fills at scan N+1's price; it is cancelled if the price ran
+  more than 8% past the signal or fell 15% below it. Exits are delayed the same way.
+- **Worst-case stops:** stop-loss, trailing and liquidity-pull exits never fill better than the trigger price
+  (a bounce during the delay is not credited); a further fall is.
+- Each closed trade also stores `pnl_naive`, what the old model would have booked for the same order.
+  `/dex/status` → `realistic` reports trades, `pnl_usdt`, `pnl_old_model_usdt` and `cost_gap_usdt` since
+  `since` (the moment realistic mode started; the wallet and earlier trades are kept).
+`DEX_REALISTIC=0` restores the old optimistic model.

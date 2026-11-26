@@ -22,8 +22,8 @@ def pair(token="TOK", price=0.01, liquidity=100_000, vol_h1=200_000, buys=80, se
 SAFE = {"score_normalised": 120, "lpLockedPct": 99, "risks": []}
 
 
-def radar(tmp_path, log):
-    return DexRadar(str(tmp_path / "dex.sqlite3"), lambda *a, **k: log.append(a))
+def radar(tmp_path, log, realistic=False):
+    return DexRadar(str(tmp_path / "dex.sqlite3"), lambda *a, **k: log.append(a), realistic=realistic)
 
 
 def test_screen_filters_and_scores():
@@ -112,3 +112,72 @@ def test_main_engine_kill_switch(tmp_path):
     assert engine.store.state()["enabled"] == 0
     assert engine.store.positions() == []
     assert engine.decisions[0]["action"] == "KILL"
+
+
+# ---- realistic mode (v1.8.1)
+
+def test_realistic_buy_fills_on_next_scan_with_higher_cost(tmp_path):
+    log = []
+    r = radar(tmp_path, log, realistic=True)
+    r.store.update(enabled=1)
+    r.process({"TOK": pair()}, {"TOK": SAFE}, NOW)
+    assert r.store.positions() == []                     # order only, no fill on the signal scan
+    assert list(r.pending_buys) == ["TOK"]
+    r.process({"TOK": pair(price=0.0103)}, {}, NOW + 60)  # price moved 3% while the order landed
+    pos = r.store.positions()[0]
+    assert pos["entry"] > 0.0103                          # filled at the later price + impact
+    assert pos["qty"] < pos["qty_naive"]                  # old model would have booked more tokens
+    assert pos["qty"] * pos["entry"] == pytest.approx(pos["cost"] * (1 - dex.REAL_SWAP_COST))
+
+
+def test_realistic_buy_cancelled_when_price_runs_away(tmp_path):
+    log = []
+    r = radar(tmp_path, log, realistic=True)
+    r.store.update(enabled=1)
+    r.process({"TOK": pair()}, {"TOK": SAFE}, NOW)
+    r.process({"TOK": pair(price=0.0115)}, {}, NOW + 60)  # +15% before the fill
+    assert r.store.positions() == []
+    assert any("kaçtı" in a[3] for a in log)
+
+
+def test_realistic_stop_never_fills_better_than_trigger(tmp_path):
+    log = []
+    r = radar(tmp_path, log, realistic=True)
+    r.store.update(enabled=1)
+    r.process({"TOK": pair()}, {"TOK": SAFE}, NOW)
+    r.process({"TOK": pair()}, {}, NOW + 60)
+    r.process({"TOK": pair(price=0.0080)}, {}, NOW + 120)  # stop triggers, order pending
+    assert len(r.store.positions()) == 1 and "TOK" in r.pending_exits
+    r.process({"TOK": pair(price=0.0095)}, {}, NOW + 180)  # bounce: still filled at the trigger
+    assert r.store.positions() == []
+    sell = r.store.trades()[0]
+    assert sell["side"] == "SELL" and sell["price"] == pytest.approx(0.0080)
+    assert sell["pnl"] < sell["pnl_naive"] < 0
+
+
+def test_realistic_report_compares_with_old_model(tmp_path):
+    log = []
+    r = radar(tmp_path, log, realistic=True)
+    r.store.update(enabled=1)
+    r.process({"TOK": pair()}, {"TOK": SAFE}, NOW)
+    r.process({"TOK": pair()}, {}, NOW + 60)
+    r.process({"TOK": pair(price=0.0145)}, {}, NOW + 120)  # +40% take profit
+    r.process({"TOK": pair(price=0.0140)}, {}, NOW + 180)
+    rep = r.status()["realistic"]
+    assert rep["enabled"] and rep["trades"] == 1 and rep["wins"] == 1
+    assert rep["pnl_old_model_usdt"] > rep["pnl_usdt"] > 0
+    assert rep["cost_gap_usdt"] > 0
+
+
+def test_realistic_old_database_is_migrated(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.sqlite3")
+    db = sqlite3.connect(path)
+    db.execute("""CREATE TABLE dex_state (id INTEGER PRIMARY KEY CHECK(id=1), cash REAL NOT NULL,
+        start REAL NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0,
+        cancel_reason TEXT, last_cycle REAL, last_error TEXT)""")
+    db.execute("INSERT INTO dex_state(id, cash, start) VALUES(1, 1234.5, 1000)")
+    db.commit(); db.close()
+    r = DexRadar(path, lambda *a: None, realistic=True)
+    state = r.store.state()
+    assert state["cash"] == 1234.5 and state["realistic_since"]

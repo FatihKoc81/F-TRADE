@@ -7,6 +7,7 @@ Owner rule: if this virtual wallet loses half of its starting balance, every pos
 closed and the radar cancels itself permanently (until the owner explicitly re-arms it).
 """
 import asyncio
+import os
 import sqlite3
 import time
 
@@ -35,6 +36,15 @@ MIN_BUY_RATIO = 1.3
 REBUY_COOLDOWN = 24 * 3600
 RUG_CACHE_SECONDS = 1800
 CHAIN = "solana"
+
+# ---- Realistic mode (v1.8.1, default on; DEX_REALISTIC=0 restores the old optimistic model).
+# The old model filled at the DexScreener price of the scan that raised the signal and paid 0.3%
+# per side. On Solana memecoins the real cost of a swap is pool fee + priority fee / Jito tip +
+# sandwich (MEV) loss, and the order lands after the price you saw.
+REALISTIC = os.getenv("DEX_REALISTIC", "1") != "0"
+REAL_SWAP_COST = 0.012        # per side: pool fee ~0.25-1% + priority/tip + MEV allowance
+MAX_ENTRY_DRIFT = 0.08        # a delayed buy is cancelled if the price ran >8% past the signal
+WORST_CASE_EXITS = ("zarar kes", "iz süren", "likidite")  # never fill better than the trigger
 
 DEXSCREENER = "https://api.dexscreener.com"
 RUGCHECK = "https://api.rugcheck.xyz/v1/tokens/{}/report/summary"
@@ -127,6 +137,12 @@ class DexStore:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL, symbol TEXT NOT NULL,
                 side TEXT NOT NULL, qty REAL NOT NULL, price REAL NOT NULL, value REAL NOT NULL,
                 pnl REAL NOT NULL, reason TEXT NOT NULL, ts REAL NOT NULL)""")
+            for table, column, kind in (("dex_state", "realistic_since", "REAL"),
+                                        ("dex_positions", "entry_naive", "REAL"),
+                                        ("dex_positions", "qty_naive", "REAL"),
+                                        ("dex_trades", "pnl_naive", "REAL")):
+                if column not in {r[1] for r in db.execute(f"PRAGMA table_info({table})")}:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
             if db.execute("SELECT 1 FROM dex_state WHERE id=1").fetchone() is None:
                 db.execute("INSERT INTO dex_state(id, cash, start) VALUES(1, ?, ?)", (DEX_START, DEX_START))
 
@@ -156,22 +172,32 @@ class DexStore:
         with self.connect() as db:
             return db.execute("SELECT MAX(ts) FROM dex_trades WHERE token=?", (token,)).fetchone()[0] or 0
 
-    def buy(self, token, symbol, pair, qty, price, cost, liquidity, reason, now):
+    def trades_since(self, since):
+        with self.connect() as db:
+            return [dict(r) for r in db.execute(
+                "SELECT * FROM dex_trades WHERE side='SELL' AND ts>=? ORDER BY id", (since or 0,))]
+
+    def buy(self, token, symbol, pair, qty, price, cost, liquidity, reason, now,
+            entry_naive=None, qty_naive=None):
         with self.connect() as db:
             db.execute("UPDATE dex_state SET cash=cash-? WHERE id=1", (cost,))
-            db.execute("INSERT INTO dex_positions VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                       (token, symbol, pair, qty, price, cost, price, liquidity, now, reason, price))
+            db.execute("""INSERT INTO dex_positions(token,symbol,pair,qty,entry,cost,peak,liquidity,opened,
+                reason,mark,entry_naive,qty_naive) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       (token, symbol, pair, qty, price, cost, price, liquidity, now, reason, price,
+                        entry_naive if entry_naive is not None else price,
+                        qty_naive if qty_naive is not None else qty))
             db.execute("""INSERT INTO dex_trades(token,symbol,side,qty,price,value,pnl,reason,ts)
                 VALUES(?,?,?,?,?,?,?,?,?)""", (token, symbol, "BUY", qty, price, cost, 0.0, reason, now))
 
-    def sell(self, pos, price, proceeds, reason, now):
+    def sell(self, pos, price, proceeds, reason, now, pnl_naive=None):
         pnl = proceeds - pos["cost"]
         with self.connect() as db:
             db.execute("UPDATE dex_state SET cash=cash+? WHERE id=1", (proceeds,))
             db.execute("DELETE FROM dex_positions WHERE token=?", (pos["token"],))
-            db.execute("""INSERT INTO dex_trades(token,symbol,side,qty,price,value,pnl,reason,ts)
-                VALUES(?,?,?,?,?,?,?,?,?)""",
-                (pos["token"], pos["symbol"], "SELL", pos["qty"], price, proceeds, pnl, reason, now))
+            db.execute("""INSERT INTO dex_trades(token,symbol,side,qty,price,value,pnl,reason,ts,pnl_naive)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (pos["token"], pos["symbol"], "SELL", pos["qty"], price, proceeds, pnl, reason, now,
+                 pnl if pnl_naive is None else pnl_naive))
         return pnl
 
     def mark(self, token, price, peak):
@@ -183,17 +209,33 @@ class DexStore:
             db.execute("DELETE FROM dex_positions")
             db.execute("DELETE FROM dex_trades")
             db.execute("""UPDATE dex_state SET cash=?, start=?, enabled=0, cancelled=0,
-                cancel_reason=NULL, last_error=NULL WHERE id=1""", (DEX_START, DEX_START))
+                cancel_reason=NULL, last_error=NULL, realistic_since=? WHERE id=1""",
+                       (DEX_START, DEX_START, time.time()))
 
 
 class DexRadar:
-    def __init__(self, path, decide):
+    def __init__(self, path, decide, realistic=None):
         self.store = DexStore(path)
         self.decide = decide          # shared decision log with the main desk
+        self.realistic = REALISTIC if realistic is None else realistic
+        self.swap_cost = REAL_SWAP_COST if self.realistic else SWAP_FEE
         self.lock = asyncio.Lock()
         self.candidates = []
         self.rug_cache = {}
         self.missing = {}
+        self.pending_buys = {}        # realistic: signal seen this scan, filled on the next one
+        self.pending_exits = {}       # realistic: exit triggered this scan, filled on the next one
+        self._mark_realistic(time.time())
+
+    def reset(self):
+        self.pending_buys.clear()
+        self.pending_exits.clear()
+        self.missing.clear()
+        self.store.reset()
+
+    def _mark_realistic(self, now):
+        if self.realistic and not self.store.state().get("realistic_since"):
+            self.store.update(realistic_since=now)
 
     def equity(self):
         return self.store.state()["cash"] + sum(p["qty"] * (p["mark"] or p["entry"]) for p in self.store.positions())
@@ -212,7 +254,7 @@ class DexRadar:
                 except Exception:
                     continue
             held = [p["token"] for p in self.store.positions()]
-            wanted = list(dict.fromkeys(held + tokens))[:60]
+            wanted = list(dict.fromkeys(held + list(self.pending_buys) + tokens))[:60]
             pairs = []
             for i in range(0, len(wanted), 30):
                 chunk = ",".join(t for t in wanted[i:i + 30] if t)
@@ -265,8 +307,15 @@ class DexRadar:
         if state["cancelled"]:
             return
 
+        # Realistic mode: fill the orders decided on the previous scan at today's price.
+        if self.realistic:
+            self._fill_pending_exits(pairs, now)
+            self._fill_pending_buys(pairs, now)
+
         # EXIT: stop-loss, take-profit, trailing, liquidity pulled, time.
         for pos in store.positions():
+            if pos["token"] in self.pending_exits:
+                continue
             pair = pairs.get(pos["token"])
             if pair is None:
                 # A pool that disappears from DexScreener for ~30 scans is treated as a rug.
@@ -290,7 +339,10 @@ class DexRadar:
                 reason = f"iz süren stop (zirveden %{(1 - price/peak)*100:.0f})"
             elif now - pos["opened"] >= MAX_HOLD:
                 reason = "6 saat doldu"
-            if reason:
+            if reason and self.realistic:
+                store.mark(pos["token"], price, peak)
+                self.pending_exits[pos["token"]] = {"reason": reason, "price": price, "liquidity": liquidity}
+            elif reason:
                 self._close(pos, price, liquidity, reason, now)
             else:
                 store.mark(pos["token"], price, peak)
@@ -302,13 +354,15 @@ class DexRadar:
                 pair = pairs.get(pos["token"]) or {}
                 self._close(pos, _num(pair.get("priceUsd")) or (pos["mark"] or pos["entry"]),
                             _num((pair.get("liquidity") or {}).get("usd")), "iptal: tüm pozisyonlar kapatıldı", now)
+            self.pending_buys.clear()
+            self.pending_exits.clear()
             reason = f"Varlık {self.equity():.2f} USDT: paranın yarısı kaybedildi, DEX radarı iptal edildi"
             store.update(enabled=0, cancelled=1, cancel_reason=reason, last_cycle=now)
             self.decide("DEX RİSK", "KILL", "-", reason, now)
             return
 
         # SCAN -> CHECK -> SIZE -> EXEC
-        held = {p["token"] for p in store.positions()}
+        held = {p["token"] for p in store.positions()} | set(self.pending_buys)
         scored = []
         for token, pair in pairs.items():
             if token in held:
@@ -338,7 +392,7 @@ class DexRadar:
                 entry["verdict"] = "REDDEDİLDİ · " + rug_why
                 self.decide("DEX RUG CHECK", "SKIP", symbol, "REDDEDİLDİ · " + rug_why, now)
                 continue
-            cash = store.state()["cash"]
+            cash = store.state()["cash"] - sum(b["size"] for b in self.pending_buys.values())
             size = min(self.equity() * POSITION_FRACTION, entry["liquidity"] * MAX_POOL_SHARE, cash)
             if size < 5:
                 entry["verdict"] = "nakit yetersiz"
@@ -348,21 +402,90 @@ class DexRadar:
                 entry["verdict"] = f"REDDEDİLDİ · tahmini kayma %{impact*100:.1f}, sınır %{MAX_SLIPPAGE*100:.0f}"
                 self.decide("DEX RİSK", "SKIP", symbol, entry["verdict"], now)
                 continue
+            held.add(token)
+            if self.realistic:
+                self.pending_buys[token] = {"symbol": symbol, "pair": pair.get("pairAddress"), "size": size,
+                                            "signal_price": entry["price"], "signal_impact": impact,
+                                            "reason": f"{why} · {rug_why}", "ts": now}
+                entry["verdict"] = "EMİR VERİLDİ (sonraki taramada dolar)"
+                continue
             fill = entry["price"] * (1 + impact)
             qty = size * (1 - SWAP_FEE) / fill
             store.buy(token, symbol, pair.get("pairAddress"), qty, fill, size, entry["liquidity"],
                       f"{why} · {rug_why}", now)
-            held.add(token)
             entry["verdict"] = "ALINDI"
             self.decide("DEX EXECUTOR", "BUY", symbol,
                         f"{size:.2f} USDT · kayma %{impact*100:.2f} · {why} · {rug_why}", now)
         store.update(last_cycle=now, last_error=None)
 
-    def _close(self, pos, price, liquidity, reason, now):
+    def _fill_pending_buys(self, pairs, now):
+        for token, order in list(self.pending_buys.items()):
+            del self.pending_buys[token]
+            pair = pairs.get(token)
+            price = _num((pair or {}).get("priceUsd"))
+            liquidity = _num(((pair or {}).get("liquidity") or {}).get("usd"))
+            symbol = order["symbol"]
+            if price <= 0 or liquidity <= 0:
+                self.decide("DEX EXECUTOR", "SKIP", symbol, "REDDEDİLDİ · emir anında fiyat/likidite yok", now)
+                continue
+            drift = price / order["signal_price"] - 1
+            if drift > MAX_ENTRY_DRIFT:
+                self.decide("DEX EXECUTOR", "SKIP", symbol,
+                            f"REDDEDİLDİ · fiyat sinyalden sonra %{drift*100:.1f} kaçtı (sınır %{MAX_ENTRY_DRIFT*100:.0f})", now)
+                continue
+            if drift <= -STOP_LOSS:
+                self.decide("DEX EXECUTOR", "SKIP", symbol, f"REDDEDİLDİ · sinyal bozuldu (%{drift*100:.1f})", now)
+                continue
+            size = min(order["size"], self.store.state()["cash"], liquidity * MAX_POOL_SHARE)
+            if size < 5:
+                self.decide("DEX EXECUTOR", "SKIP", symbol, "REDDEDİLDİ · nakit yetersiz", now)
+                continue
+            impact = price_impact(size, liquidity)
+            if impact > MAX_SLIPPAGE:
+                self.decide("DEX RİSK", "SKIP", symbol,
+                            f"REDDEDİLDİ · tahmini kayma %{impact*100:.1f}, sınır %{MAX_SLIPPAGE*100:.0f}", now)
+                continue
+            fill = price * (1 + impact)
+            qty = size * (1 - self.swap_cost) / fill
+            # What the old optimistic model would have booked for the same order.
+            entry_naive = order["signal_price"] * (1 + order["signal_impact"])
+            qty_naive = size * (1 - SWAP_FEE) / entry_naive
+            self.store.buy(token, symbol, order["pair"], qty, fill, size, liquidity, order["reason"], now,
+                           entry_naive=entry_naive, qty_naive=qty_naive)
+            self.decide("DEX EXECUTOR", "BUY", symbol,
+                        f"{size:.2f} USDT · sinyalden sonra %{drift*100:+.1f} · kayma %{impact*100:.2f} · "
+                        f"maliyet %{self.swap_cost*100:.1f} · {order['reason']}", now)
+
+    def _fill_pending_exits(self, pairs, now):
+        positions = {p["token"]: p for p in self.store.positions()}
+        for token, order in list(self.pending_exits.items()):
+            pos = positions.get(token)
+            if pos is None:
+                del self.pending_exits[token]
+                continue
+            pair = pairs.get(token)
+            if pair is None:
+                continue                  # no quote yet; the 30-scan rug rule still applies
+            del self.pending_exits[token]
+            price = _num(pair.get("priceUsd"))
+            liquidity = _num((pair.get("liquidity") or {}).get("usd"))
+            if order["reason"].startswith(WORST_CASE_EXITS):
+                price = min(price, order["price"])   # a falling pool never hands back the bounce
+            self._close(pos, price, liquidity, order["reason"], now,
+                        naive_price=order["price"], naive_liquidity=order["liquidity"])
+
+    def _close(self, pos, price, liquidity, reason, now, naive_price=None, naive_liquidity=None):
         value = pos["qty"] * price
         impact = price_impact(value, liquidity) if liquidity else 0.05
-        proceeds = max(value * (1 - SWAP_FEE - impact), 0.0)
-        pnl = self.store.sell(pos, price, proceeds, reason, now)
+        proceeds = max(value * (1 - self.swap_cost - impact), 0.0)
+        pnl_naive = None
+        if self.realistic and pos.get("qty_naive"):
+            n_price = price if naive_price is None else naive_price
+            n_liq = liquidity if naive_liquidity is None else naive_liquidity
+            n_value = pos["qty_naive"] * n_price
+            n_impact = price_impact(n_value, n_liq) if n_liq else 0.05
+            pnl_naive = max(n_value * (1 - SWAP_FEE - n_impact), 0.0) - pos["cost"]
+        pnl = self.store.sell(pos, price, proceeds, reason, now, pnl_naive=pnl_naive)
         self.decide("DEX EXIT", "SELL", pos["symbol"], f"{reason} · {pnl:+.2f} USDT", now)
 
     def status(self):
@@ -386,8 +509,26 @@ class DexRadar:
             "positions": positions, "trades": trades, "candidates": self.candidates,
             "wins": sum(1 for t in sells if t["pnl"] > 0), "losses": sum(1 for t in sells if t["pnl"] <= 0),
             "last_cycle": state["last_cycle"], "last_error": state["last_error"],
+            "realistic": self._realistic_report(state),
             "rules": {"max_position_pct": POSITION_FRACTION * 100, "max_slippage_pct": MAX_SLIPPAGE * 100,
                       "stop_loss_pct": STOP_LOSS * 100, "take_profit_pct": TAKE_PROFIT * 100,
                       "kill_at_pct_of_start": KILL_FRACTION * 100, "withdrawals": 0,
                       "wallet": "yok (yalnızca sanal)"},
         }
+
+    def _realistic_report(self, state):
+        since = state.get("realistic_since")
+        report = {"enabled": self.realistic, "since": since,
+                  "swap_cost_pct": self.swap_cost * 100, "old_swap_cost_pct": SWAP_FEE * 100,
+                  "entry_delay_scans": 1 if self.realistic else 0,
+                  "max_entry_drift_pct": MAX_ENTRY_DRIFT * 100,
+                  "pending_buys": [o["symbol"] for o in self.pending_buys.values()],
+                  "pending_exits": list(self.pending_exits)}
+        if self.realistic and since:
+            sells = self.store.trades_since(since)
+            real = sum(t["pnl"] for t in sells)
+            naive = sum(t["pnl_naive"] if t.get("pnl_naive") is not None else t["pnl"] for t in sells)
+            report.update(trades=len(sells), wins=sum(1 for t in sells if t["pnl"] > 0),
+                          pnl_usdt=round(real, 4), pnl_old_model_usdt=round(naive, 4),
+                          cost_gap_usdt=round(naive - real, 4))
+        return report
