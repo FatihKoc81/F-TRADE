@@ -3,7 +3,7 @@ from decimal import Decimal
 from app.binance_tr import budget_try, configured, live_enabled
 
 
-def test_default_budget_is_ten_try(monkeypatch):
+def test_default_budget_is_one_hundred_try(monkeypatch):
     monkeypatch.delenv("BINANCE_TR_BUDGET_TRY", raising=False)
     assert budget_try() == Decimal("100")
 
