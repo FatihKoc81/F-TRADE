@@ -88,20 +88,40 @@ async def trader_scan():
         catalog = await binance_tr_symbols()
         eligible = []
         for meta in catalog:
-            if (meta.get("quoteAsset") != "TRY" or int(meta.get("type", 1)) != 1
+            try:
+                market_type = int(meta.get("type", 1))
+            except (TypeError, ValueError):
+                continue
+            if (meta.get("quoteAsset") != "TRY" or market_type != 1
                     or not meta.get("spotTradingEnable", False)):
                 continue
             filters = {f.get("filterType"): f for f in meta.get("filters", [])}
-            notional = filters.get("NOTIONAL") or {}
+            notional = filters.get("NOTIONAL") or filters.get("MIN_NOTIONAL") or {}
             try:
-                minimum = float(notional.get("minNotional", 0) or 0)
+                minimum = float(notional.get("minNotional", notional.get("minNotionalValue", 0)) or 0)
             except (TypeError, ValueError):
                 minimum = 0
             if minimum >= 90:
                 continue
             eligible.append(meta)
-        # Bound the scan cost; order by symbol for reproducible, predictable API usage.
-        eligible = sorted(eligible, key=lambda x: str(x.get("symbol", "")))[:20]
+        # Prefer liquid markets when ticker turnover data is available.
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                ticker_response = await client.get("https://api.binance.me/api/v1/ticker/24hr")
+                ticker_response.raise_for_status()
+                ticker_payload = ticker_response.json()
+            ticker_rows = ticker_payload.get("data", ticker_payload) if isinstance(ticker_payload, dict) else ticker_payload
+            turnover = {}
+            for row in ticker_rows:
+                symbol_key = str(row.get("symbol", "")).upper()
+                try:
+                    turnover[symbol_key] = float(row.get("quoteVolume", 0) or 0)
+                except (TypeError, ValueError):
+                    turnover[symbol_key] = 0.0
+            eligible.sort(key=lambda m: turnover.get(str(m.get("symbol", "")).replace("_", "").upper(), 0), reverse=True)
+        except Exception:
+            eligible.sort(key=lambda m: str(m.get("symbol", "")))
+        eligible = eligible[:20]
         btc_meta = next((x for x in catalog if x.get("baseAsset") == "BTC"
                          and x.get("quoteAsset") == "TRY" and int(x.get("type", 1)) == 1), None)
         btc_rows = await binance_tr_klines(btc_meta["symbol"], "15m", 300) if btc_meta else []
