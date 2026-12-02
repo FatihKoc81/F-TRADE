@@ -14,7 +14,7 @@ import httpx
 from fastapi import HTTPException
 
 BASE_URL = "https://www.binance.tr"
-DEFAULT_BUDGET_TRY = Decimal("10.00")
+DEFAULT_BUDGET_TRY = Decimal("100.00")
 
 
 def configured() -> bool:
@@ -113,12 +113,12 @@ async def preflight():
 
 
 async def market_buy(symbol: str, spend_try: Decimal):
-    """Market BUY using quoteOrderQty, strictly capped at the configured 10 TRY budget."""
+    """Market BUY using quoteOrderQty, strictly capped at the configured 100 TRY budget."""
     if not live_enabled():
         raise HTTPException(status_code=423, detail="Canlı işlem sunucuda kapalı")
     spend = Decimal(spend_try)
     if spend <= 0 or spend > budget_try() or spend > DEFAULT_BUDGET_TRY:
-        raise HTTPException(status_code=400, detail="Emir 10 TL toplam bütçe sınırını aşıyor")
+        raise HTTPException(status_code=400, detail="Emir 100 TL toplam bütçe sınırını aşıyor")
     symbols_list = await symbols()
     meta = next((x for x in symbols_list if x.get("symbol") == symbol), None)
     if not meta or not meta.get("spotTradingEnable", False):
@@ -131,7 +131,7 @@ async def market_buy(symbol: str, spend_try: Decimal):
     minimum = Decimal(str(notional.get("minNotional", "0")))
     # Binance TR lists a 10 TRY minimum order size for TRY pairs. With a hard 10 TRY wallet cap there is no fee/exit buffer.
     if spend <= minimum or spend <= Decimal("10"):
-        raise HTTPException(status_code=400, detail=f"Emir reddedildi: Binance TR minimumu {minimum} TRY ve 10 TRY bütçe komisyon/çıkış payı bırakmıyor.")
+        raise HTTPException(status_code=400, detail=f"Emir reddedildi: Binance TR minimumu {minimum} TRY; emir için komisyon ve çıkış payı korunmalı.")
     wallet = await account()
     if not wallet["can_trade"]:
         raise HTTPException(status_code=403, detail="Binance TR hesabında Spot işlem izni kapalı")
