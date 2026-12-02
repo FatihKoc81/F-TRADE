@@ -131,6 +131,12 @@ async def market_buy(symbol: str, spend_try: Decimal):
     minimum = Decimal(str(notional.get("minNotional", "0")))
     if spend < minimum:
         raise HTTPException(status_code=400, detail=f"Minimum emir {minimum} TRY; bütçe {spend} TRY. Emir gönderilmedi.")
+    wallet = await account()
+    if not wallet["can_trade"]:
+        raise HTTPException(status_code=403, detail="Binance TR hesabında Spot işlem izni kapalı")
+    try_balance = next((Decimal(x["free"]) for x in wallet["balances"] if x["asset"] == "TRY"), Decimal("0"))
+    if spend > try_balance:
+        raise HTTPException(status_code=400, detail="Kullanılabilir TRY bakiyesi emir tutarından düşük")
     return await _request("POST", "/open/v1/orders",
                           {"symbol": symbol, "side": 0, "type": 2,
                            "quoteOrderQty": format(spend, "f")}, signed=True)
