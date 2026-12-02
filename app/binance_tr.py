@@ -28,7 +28,7 @@ def live_enabled() -> bool:
 
 def budget_try() -> Decimal:
     try:
-        value = Decimal(os.getenv("BINANCE_TR_BUDGET_TRY", "10"))
+        value = Decimal(os.getenv("BINANCE_TR_BUDGET_TRY", "100"))
     except InvalidOperation:
         return DEFAULT_BUDGET_TRY
     return max(Decimal("0"), min(value, DEFAULT_BUDGET_TRY))
@@ -125,11 +125,11 @@ async def market_buy(symbol: str, spend_try: Decimal):
         raise HTTPException(status_code=400, detail="İşlem çifti bulunamadı veya Spot işlemi kapalı")
     quote = str(meta.get("quoteAsset", ""))
     if quote != "TRY":
-        raise HTTPException(status_code=400, detail="10 TL bütçeli bot yalnızca TRY kotasyonlu çiftlerde işlem yapabilir")
+        raise HTTPException(status_code=400, detail="100 TL bütçeli bot yalnızca TRY kotasyonlu çiftlerde işlem yapabilir")
     filters = {f.get("filterType"): f for f in meta.get("filters", [])}
     notional = filters.get("NOTIONAL", {})
     minimum = Decimal(str(notional.get("minNotional", "0")))
-    # Binance TR lists a 10 TRY minimum order size for TRY pairs. With a hard 10 TRY wallet cap there is no fee/exit buffer.
+    # Binance TR pair filters are checked live; keep a fee and exit reserve above the minimum.
     if spend <= minimum or spend <= Decimal("10"):
         raise HTTPException(status_code=400, detail=f"Emir reddedildi: Binance TR minimumu {minimum} TRY; emir için komisyon ve çıkış payı korunmalı.")
     wallet = await account()
