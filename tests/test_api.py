@@ -8,10 +8,10 @@ client = TestClient(app)
 def test_health_is_paper_only():
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json()["mode"] == "paper-only"
+    assert response.json()["mode"] == "paper-plus-binance-tr"
     assert response.json()["live_trading_enabled"] is False
     # The Android app compares this with the minimum server version it needs.
-    assert response.json()["version"] == "1.8.0"
+    assert response.json()["version"] == "2.0.0"
 
 
 def test_root_disables_live_trading():
@@ -104,3 +104,22 @@ def test_dex_endpoints_paper_only():
     assert body["kill_at_usdt"] == body["start_usdt"] / 2
     assert client.post("/dex/stop").json()["status"] == "stopped"
     assert client.get("/market/spreads").status_code == 200
+
+
+
+def test_binance_tr_budget_is_capped_at_ten_try():
+    body = client.get("/trader/config").json()
+    assert body["exchange"] == "Binance TR"
+    assert body["budget_try"] == "10"
+    assert body["max_order_try"] == "10.00"
+    assert body["live_trading_enabled"] is False
+    assert body["automatic_execution"] is False
+
+
+def test_binance_tr_preflight_does_not_claim_connected_without_keys(monkeypatch):
+    from app import binance_tr
+    monkeypatch.delenv("BINANCE_TR_API_KEY", raising=False)
+    monkeypatch.delenv("BINANCE_TR_API_SECRET", raising=False)
+    body = client.get("/binance-tr/status").json()
+    assert body["configured"] is False
+    assert body["connected"] is False
