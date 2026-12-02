@@ -129,3 +129,14 @@ Real-money trading is intentionally absent from this release.
 - Verify `/binance/status`, then `/binance/account` or `/binance/balances`.
 - The backend signs the account request server-side. API secrets are never returned by any endpoint or written to logs.
 - This release is account-read-only. There are deliberately no live order, transfer, or withdrawal endpoints. Real-money orders require a separate reviewed implementation and explicit user confirmation.
+
+
+## Binance TR (TRY) integration — 10 TL capped mode
+The previous Binance Global read-only prototype is superseded for this account by the Binance TR adapter.
+- Base URL: `https://www.binance.tr`; signed account route: `GET /open/v1/account/spot`.
+- Public symbol metadata: `GET /open/v1/common/symbols`; the backend reads each TRY market's current `NOTIONAL.minNotional` before considering an order.
+- Signed order route is implemented internally as a guarded market BUY using `quoteOrderQty`. It refuses orders above the configured budget (hard ceiling 10 TRY), non-TRY quote assets, unsupported/non-Spot markets, insufficient free TRY, or account trade-disabled state.
+- Configure `BINANCE_TR_API_KEY` and `BINANCE_TR_API_SECRET` only in Render's environment. Never paste them into chat, the Android app, or Git. The key must have read and Spot trade permissions only; withdrawals and transfers must remain disabled.
+- `BINANCE_TR_BUDGET_TRY=10`; `BINANCE_TR_LIVE_TRADING=false` by default.
+- Endpoints: `/binance-tr/status`, `/binance-tr/account`, `/binance-tr/try-symbols`, `/trader/config`, `/trader/preflight`.
+- Live automation remains OFF until the 10 TRY amount is checked against actual account funds, current pair filters, fees, and a tested loss-control loop. A tiny budget must never cause the bot to bypass exchange minimums or risk limits.
