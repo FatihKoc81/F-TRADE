@@ -61,7 +61,6 @@ async def account_snapshot() -> dict:
         "connected": True,
         "account_type": "SPOT",
         "permissions": {
-            "read": bool(data.get("canTrade") is not None),
             "trading_enabled_on_key": bool(data.get("canTrade", False)),
             "withdrawals_enabled_on_key": bool(data.get("canWithdraw", False)),
             "deposits_enabled_on_key": bool(data.get("canDeposit", False)),
