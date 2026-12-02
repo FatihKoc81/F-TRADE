@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from app.paper import auto_loop, engine, SYMBOLS, INTERVAL, top_volume_symbols
 from app import brain
-from app.binance_account import account_snapshot, credentials_configured
+from app.binance_tr import account as binance_tr_account, configured as binance_tr_configured, preflight as binance_tr_preflight, budget_try as binance_tr_budget, symbols as binance_tr_symbols, live_enabled as binance_tr_live_enabled
 
 
 @asynccontextmanager
@@ -23,35 +23,54 @@ async def lifespan(app: FastAPI):
         pass
 
 
-app = FastAPI(title="F-TRADE", version="1.9.0",
-              description="Binance Spot account read-only connection and paper trading. Live orders disabled.",
+app = FastAPI(title="F-TRADE", version="2.0.0",
+              description="Binance TR Spot integration with 10 TRY budget guard and paper trading.",
               lifespan=lifespan)
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "app": "F-TRADE", "version": app.version, "mode": "paper-plus-readonly-account",
-            "binance_account_configured": credentials_configured(), "live_trading_enabled": False}
+    return {"status": "ok", "app": "F-TRADE", "version": app.version, "mode": "paper-plus-binance-tr",
+            "binance_tr_configured": binance_tr_configured(), "live_trading_enabled": binance_tr_live_enabled()}
 
 
-@app.get("/binance/status")
-async def binance_status():
-    return {"exchange": "Binance", "account_type": "Spot",
-            "configured": credentials_configured(), "connected": False,
-            "live_trading_enabled": False,
-            "message": "API anahtarları sunucuda tanımlandığında hesap bağlantısı kurulabilir."}
+
+@app.get("/binance-tr/status")
+async def binance_tr_status():
+    return await binance_tr_preflight()
 
 
-@app.get("/binance/account")
-async def binance_account():
-    return await account_snapshot()
+@app.get("/binance-tr/account")
+async def binance_tr_account_endpoint():
+    return await binance_tr_account()
 
 
-@app.get("/binance/balances")
-async def binance_balances():
-    snapshot = await account_snapshot()
-    return {"connected": snapshot["connected"], "account_type": snapshot["account_type"],
-            "balances": snapshot["balances"], "permissions": snapshot["permissions"]}
+@app.get("/binance-tr/try-symbols")
+async def binance_tr_try_symbols():
+    items = await binance_tr_symbols()
+    result = []
+    for item in items:
+        if item.get("quoteAsset") != "TRY" or not item.get("spotTradingEnable", False):
+            continue
+        filters = {f.get("filterType"): f for f in item.get("filters", [])}
+        result.append({"symbol": item.get("symbol"),
+                       "min_notional_try": (filters.get("NOTIONAL") or {}).get("minNotional"),
+                       "spot_enabled": True})
+    return {"exchange": "Binance TR", "quote_asset": "TRY", "items": result}
+
+
+@app.get("/trader/config")
+async def trader_config():
+    return {"exchange": "Binance TR", "market": "Spot", "budget_try": str(binance_tr_budget()),
+            "max_order_try": "10.00", "daily_loss_limit_try": "0.10",
+            "max_open_positions": 1, "live_trading_enabled": binance_tr_live_enabled(),
+            "automatic_execution": False,
+            "reason": "Otomatik gerçek emirler, hesap/komisyon/sembol minimumu doğrulanıp ayrı risk motoru tamamlanana kadar kapalı."}
+
+
+@app.get("/trader/preflight")
+async def trader_preflight():
+    return await binance_tr_preflight()
 
 
 @app.get("/market/ticker/{symbol}")
