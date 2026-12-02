@@ -119,3 +119,13 @@ Real-money trading is intentionally absent from this release.
 - App: the left card shows total equity (it showed cash next to the equity P/L), the candle decoration no
   longer covers the balance, current price is red when below the entry, "İşlem Sayısı" instead of
   "Son İşlem", the trade list title shows `listed / total`, and "Toplam Alım Hacmi" uses the server total.
+
+
+## Binance Spot account connection (read-only, v1.9.0)
+- Add `BINANCE_API_KEY` and `BINANCE_API_SECRET` to the backend service environment (never to the Android app, Git, or chat).
+- Create the Binance API key with **Read** permission only. Keep **Spot & Margin Trading**, **Withdrawals**, and **Universal Transfer** disabled.
+- If Binance offers IP access restrictions, enable them only after configuring the backend's stable outbound IP allowlist. Do not use an unrestricted key for a live trading-enabled account.
+- Restart/redeploy the backend after setting both variables.
+- Verify `/binance/status`, then `/binance/account` or `/binance/balances`.
+- The backend signs the account request server-side. API secrets are never returned by any endpoint or written to logs.
+- This release is account-read-only. There are deliberately no live order, transfer, or withdrawal endpoints. Real-money orders require a separate reviewed implementation and explicit user confirmation.
