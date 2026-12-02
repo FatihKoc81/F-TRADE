@@ -44,3 +44,51 @@ def test_signed_params_never_enable_withdrawals(monkeypatch):
     assert headers == {"X-MBX-APIKEY": "test-key"}
     assert "withdraw" not in values
     assert "transfer" not in values
+
+
+def test_oco_requires_exchange_oco_flag(monkeypatch):
+    monkeypatch.setattr(binance_tr, "live_enabled", lambda: True)
+
+    async def fake_symbols():
+        return [{
+            "symbol": "BTC_TRY", "spotTradingEnable": True,
+            "ocoEnable": False, "quoteAsset": "TRY", "baseAsset": "BTC",
+            "filters": [],
+        }]
+
+    async def unexpected_account():
+        raise AssertionError("account must not be queried for an unsupported OCO pair")
+
+    monkeypatch.setattr(binance_tr, "symbols", fake_symbols)
+    monkeypatch.setattr(binance_tr, "account", unexpected_account)
+    import asyncio
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(binance_tr.oco_sell(
+            "BTC_TRY", Decimal("0.001"), Decimal("3000000"),
+            Decimal("2800000"), Decimal("2790000")
+        ))
+    assert error.value.status_code == 400
+
+
+def test_oco_requires_account_trade_permission(monkeypatch):
+    monkeypatch.setattr(binance_tr, "live_enabled", lambda: True)
+
+    async def fake_symbols():
+        return [{
+            "symbol": "BTC_TRY", "spotTradingEnable": True,
+            "ocoEnable": True, "quoteAsset": "TRY", "baseAsset": "BTC",
+            "filters": [],
+        }]
+
+    async def fake_account():
+        return {"can_trade": False, "balances": []}
+
+    monkeypatch.setattr(binance_tr, "symbols", fake_symbols)
+    monkeypatch.setattr(binance_tr, "account", fake_account)
+    import asyncio
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(binance_tr.oco_sell(
+            "BTC_TRY", Decimal("0.001"), Decimal("3000000"),
+            Decimal("2800000"), Decimal("2790000")
+        ))
+    assert error.value.status_code == 403
