@@ -8,7 +8,7 @@ import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from app.paper import auto_loop, engine, SYMBOLS, INTERVAL, top_volume_symbols
-from app import brain
+from app import brain, try_risk
 from app.binance_tr import account as binance_tr_account, configured as binance_tr_configured, preflight as binance_tr_preflight, budget_try as binance_tr_budget, symbols as binance_tr_symbols, live_enabled as binance_tr_live_enabled, klines as binance_tr_klines
 
 
@@ -57,7 +57,7 @@ app = FastAPI(title="F-TRADE", version="2.0.0",
 @app.get("/health")
 async def health():
     return {"status": "ok", "app": "F-TRADE", "version": app.version, "mode": "paper-plus-binance-tr",
-            "binance_tr_configured": binance_tr_configured(), "live_trading_enabled": False}
+            "binance_tr_configured": binance_tr_configured(), "live_trading_enabled": binance_tr_live_enabled(), "automatic_execution": False}
 
 
 
@@ -94,15 +94,33 @@ async def binance_tr_try_symbols():
 @app.get("/trader/config")
 async def trader_config():
     return {"exchange": "Binance TR", "market": "Spot", "budget_try": str(binance_tr_budget()),
-            "max_order_try": "100.00",
-            "max_open_positions": 1, "live_trading_enabled": False,
+            "max_order_try": "90.00", "reserve_try": "10.00",
+            "max_open_positions": 1, "live_trading_enabled": binance_tr_live_enabled(),
             "automatic_execution": False, "risk_engine_ready": False,
-            "reason": "Gerçek otomatik emirler, hesap/komisyon/sembol minimumu doğrulanıp günlük zarar kilidi ve pozisyon izleme tamamlanana kadar kapalı."}
+            "reason": "TRY Spot sinyal ve risk planı hazırlanıyor; canlı emir yürütücüsü, kalıcı pozisyon mutabakatı ve OCO izleme tamamlanmadı."}
 
 
 @app.get("/trader/preflight")
 async def trader_preflight():
     return await binance_tr_preflight()
+
+@app.get("/trader/dry-run")
+async def trader_dry_run():
+    """Build a bounded TRY Spot proposal without ever placing an order."""
+    if not binance_tr_configured():
+        raise HTTPException(status_code=503, detail="Önce Binance TR API anahtarı yapılandırılmalı")
+    scan = await trader_scan()
+    wallet = await binance_tr_account()
+    free_try = next((x["free"] for x in wallet["balances"] if x["asset"] == "TRY"), "0")
+    plan = try_risk.make_plan(scan.get("items", []), free_try, binance_tr_budget())
+    return {
+        **plan,
+        "account_can_trade": wallet.get("can_trade", False),
+        "market_regime": scan.get("market_regime"),
+        "symbols_checked": scan.get("symbols_checked", 0),
+        "live_trading_enabled": binance_tr_live_enabled(),
+        "automatic_execution": False,
+    }
 
 @app.get("/trader/scan")
 async def trader_scan():
