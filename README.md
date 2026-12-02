@@ -140,3 +140,7 @@ The previous Binance Global read-only prototype is superseded for this account b
 - `BINANCE_TR_BUDGET_TRY=10`; `BINANCE_TR_LIVE_TRADING=false` by default.
 - Endpoints: `/binance-tr/status`, `/binance-tr/account`, `/binance-tr/try-symbols`, `/trader/config`, `/trader/preflight`.
 - Live automation remains OFF until the 10 TRY amount is checked against actual account funds, current pair filters, fees, and a tested loss-control loop. A tiny budget must never cause the bot to bypass exchange minimums or risk limits.
+
+
+### 10 TRY minimum-order safety stop
+Binance TR's published TRY market trading rules currently show a 10 TRY minimum order size. With a total budget capped at 10 TRY, there is no additional fee/exit buffer. The adapter therefore refuses a market buy at the bare minimum rather than spending the entire wallet. Live order submission is not viable at this budget; raise the budget above the current exchange minimum plus fees and an exit reserve before enabling real trading. Re-check the live trading rules before any future activation.
