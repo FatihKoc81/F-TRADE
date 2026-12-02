@@ -183,7 +183,7 @@ async def trader_scan():
                     return {
                         "symbol": symbol, "signal": result.get("signal", "WAIT"),
                         "score": result.get("score", 0), "threshold": result.get("threshold"),
-                        "price_try": result.get("price"), "rsi": result.get("rsi"),
+                        "price_try": result.get("price"), "atr_try": result.get("atr"), "rsi": result.get("rsi"),
                         "volume_ratio": result.get("volume_ratio"),
                         "reason": result.get("reason"), "strategies": result.get("strategies", {}),
                         "closed_candles": len(bars), "min_notional_try": (
@@ -200,7 +200,8 @@ async def trader_scan():
             "mode": "read_only_scan", "exchange": "Binance TR", "interval": "15m",
             "market_regime": regime, "symbols_checked": len(results),
             "buy_candidates": sum(x.get("signal") == "BUY" for x in results),
-            "live_trading_enabled": False, "automatic_execution": False,
+            "live_trading_enabled": binance_tr_live_enabled(), "automatic_execution": False,
+            "live_order_submission_available": False,
             "budget_try": str(binance_tr_budget()), "items": results,
         }
     except HTTPException:
