@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from app.paper import auto_loop, engine, SYMBOLS, INTERVAL, top_volume_symbols
 from app import brain
-from app.binance_tr import account as binance_tr_account, configured as binance_tr_configured, preflight as binance_tr_preflight, budget_try as binance_tr_budget, symbols as binance_tr_symbols, live_enabled as binance_tr_live_enabled
+from app.binance_tr import account as binance_tr_account, configured as binance_tr_configured, preflight as binance_tr_preflight, budget_try as binance_tr_budget, symbols as binance_tr_symbols, live_enabled as binance_tr_live_enabled, klines as binance_tr_klines
 
 
 @asynccontextmanager
@@ -43,6 +43,12 @@ async def binance_tr_status():
 @app.get("/binance-tr/account")
 async def binance_tr_account_endpoint():
     return await binance_tr_account()
+
+
+@app.get("/binance-tr/klines/{symbol}")
+async def binance_tr_market_klines(symbol: str, interval: str = "15m", limit: int = 120):
+    return {"exchange": "Binance TR", "symbol": symbol.upper(),
+            "interval": interval, "items": await binance_tr_klines(symbol.upper(), interval, limit)}
 
 
 @app.get("/binance-tr/try-symbols")
