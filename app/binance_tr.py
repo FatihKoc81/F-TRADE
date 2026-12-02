@@ -213,9 +213,12 @@ async def oco_sell(symbol: str, quantity: Decimal, take_profit: Decimal,
     if min(qty, tp, stop, stop_limit) <= 0 or not stop_limit < stop < tp:
         raise HTTPException(status_code=400, detail="OCO fiyat sırası geçersiz")
     meta = next((x for x in await symbols() if x.get("symbol") == symbol), None)
-    if not meta or not meta.get("spotTradingEnable", False) or meta.get("quoteAsset") != "TRY":
-        raise HTTPException(status_code=400, detail="Yalnızca açık TRY Spot paritesi için OCO kurulabilir")
+    if (not meta or not meta.get("spotTradingEnable", False)
+            or not meta.get("ocoEnable", False) or meta.get("quoteAsset") != "TRY"):
+        raise HTTPException(status_code=400, detail="Parite TRY Spot ve OCO işlemlerine açık olmalı")
     wallet = await account()
+    if not wallet["can_trade"]:
+        raise HTTPException(status_code=403, detail="Binance TR hesabında Spot işlem izni kapalı")
     base = meta.get("baseAsset")
     free_base = next((Decimal(x["free"]) for x in wallet["balances"] if x["asset"] == base), Decimal("0"))
     filters = {f.get("filterType"): f for f in meta.get("filters", [])}
