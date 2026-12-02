@@ -96,9 +96,39 @@ async def trader_config():
     return {"exchange": "Binance TR", "market": "Spot", "budget_try": str(binance_tr_budget()),
             "max_order_try": "90.00", "reserve_try": "10.00",
             "max_open_positions": 1, "live_trading_enabled": binance_tr_live_enabled(),
-            "automatic_execution": False, "risk_engine_ready": False,
-            "reason": "TRY Spot sinyal ve risk planı hazırlanıyor; canlı emir yürütücüsü, kalıcı pozisyon mutabakatı ve OCO izleme tamamlanmadı."}
+            "automatic_execution": False, "risk_engine_ready": True,
+            "durable_state_ready": False, "order_reconciliation_ready": False,
+            "oco_monitoring_ready": False,
+            "execution_blockers": [
+                "Render kalıcı veritabanı bağlı değil; pozisyon ve günlük zarar kaydı güvenle saklanamıyor.",
+                "Emir gönderiminden sonra fill/komisyon mutabakatı ve tekrar başlatma kurtarması tamamlanmadı.",
+                "OCO çıkış emri izleme ve stop-limit gerçekleşmeme yönetimi tamamlanmadı."
+            ],
+            "reason": "Risk planı hazır; otomatik gerçek emirler kalıcı kayıt ve emir mutabakatı tamamlanana kadar kilitli."}
 
+
+
+@app.get("/trader/readiness")
+async def trader_readiness():
+    """Explicit fail-closed readiness report; this endpoint never submits orders."""
+    return {
+        "ready_for_live_automation": False,
+        "live_order_submission_available": False,
+        "live_trading_enabled": binance_tr_live_enabled(),
+        "durable_state_ready": False,
+        "order_reconciliation_ready": False,
+        "oco_monitoring_ready": False,
+        "budget_try": str(binance_tr_budget()),
+        "max_order_try": "90.00",
+        "reserve_try": "10.00",
+        "blockers": [
+            "Kalıcı veritabanı/pozisyon defteri bağlı değil.",
+            "Borsa emir sonucu, gerçekleşen miktar ve komisyon mutabakatı tamamlanmadı.",
+            "OCO emirlerinin durum takibi ve stop-limit kaçırma yönetimi tamamlanmadı.",
+            "Günlük zarar ve işlem sayısı sınırları kalıcı kayıtla doğrulanamıyor."
+        ],
+        "message": "Canlı otomatik işlem kilitli; bu rapor salt okunurdur."
+    }
 
 @app.get("/trader/preflight")
 async def trader_preflight():
