@@ -24,6 +24,31 @@ async def lifespan(app: FastAPI):
         pass
 
 
+def _binance_tr_market_type(meta):
+    try:
+        return int(meta.get("type", 1))
+    except (TypeError, ValueError):
+        return None
+
+
+def _rank_try_markets(markets, ticker_rows):
+    turnover = {}
+    for row in ticker_rows:
+        symbol = str(row.get("symbol", "")).upper()
+        try:
+            turnover[symbol] = float(row.get("quoteVolume", 0) or 0)
+        except (TypeError, ValueError):
+            turnover[symbol] = 0.0
+    return sorted(
+        markets,
+        key=lambda meta: (
+            turnover.get(str(meta.get("symbol", "")).replace("_", "").upper(), 0.0),
+            str(meta.get("symbol", "")),
+        ),
+        reverse=True,
+    )
+
+
 app = FastAPI(title="F-TRADE", version="2.0.0",
               description="Binance TR Spot integration with 100 TRY budget guard and paper trading.",
               lifespan=lifespan)
@@ -88,11 +113,7 @@ async def trader_scan():
         catalog = await binance_tr_symbols()
         eligible = []
         for meta in catalog:
-            try:
-                market_type = int(meta.get("type", 1))
-            except (TypeError, ValueError):
-                continue
-            if (meta.get("quoteAsset") != "TRY" or market_type != 1
+            if (meta.get("quoteAsset") != "TRY" or _binance_tr_market_type(meta) != 1
                     or not meta.get("spotTradingEnable", False)):
                 continue
             filters = {f.get("filterType"): f for f in meta.get("filters", [])}
@@ -111,19 +132,12 @@ async def trader_scan():
                 ticker_response.raise_for_status()
                 ticker_payload = ticker_response.json()
             ticker_rows = ticker_payload.get("data", ticker_payload) if isinstance(ticker_payload, dict) else ticker_payload
-            turnover = {}
-            for row in ticker_rows:
-                symbol_key = str(row.get("symbol", "")).upper()
-                try:
-                    turnover[symbol_key] = float(row.get("quoteVolume", 0) or 0)
-                except (TypeError, ValueError):
-                    turnover[symbol_key] = 0.0
-            eligible.sort(key=lambda m: turnover.get(str(m.get("symbol", "")).replace("_", "").upper(), 0), reverse=True)
+            eligible = _rank_try_markets(eligible, ticker_rows)
         except Exception:
             eligible.sort(key=lambda m: str(m.get("symbol", "")))
         eligible = eligible[:20]
         btc_meta = next((x for x in catalog if x.get("baseAsset") == "BTC"
-                         and x.get("quoteAsset") == "TRY" and int(x.get("type", 1)) == 1), None)
+                         and x.get("quoteAsset") == "TRY" and _binance_tr_market_type(x) == 1), None)
         btc_rows = await binance_tr_klines(btc_meta["symbol"], "15m", 300) if btc_meta else []
         now_ms = int(time.time() * 1000)
 
