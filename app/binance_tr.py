@@ -1,0 +1,136 @@
+"""Binance TR Spot adapter with hard TRY budget guards.
+
+No withdrawals or transfers are implemented. Live order submission remains disabled
+unless explicitly enabled in the server environment after API-key setup and testing.
+"""
+import hashlib
+import hmac
+import os
+import time
+from decimal import Decimal, InvalidOperation
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import HTTPException
+
+BASE_URL = "https://www.binance.tr"
+DEFAULT_BUDGET_TRY = Decimal("10.00")
+
+
+def configured() -> bool:
+    return bool(os.getenv("BINANCE_TR_API_KEY", "").strip() and
+                os.getenv("BINANCE_TR_API_SECRET", "").strip())
+
+
+def live_enabled() -> bool:
+    return os.getenv("BINANCE_TR_LIVE_TRADING", "false").strip().lower() == "true"
+
+
+def budget_try() -> Decimal:
+    try:
+        value = Decimal(os.getenv("BINANCE_TR_BUDGET_TRY", "10"))
+    except InvalidOperation:
+        return DEFAULT_BUDGET_TRY
+    return max(Decimal("0"), min(value, DEFAULT_BUDGET_TRY))
+
+
+def _signed_params(params: dict) -> tuple[dict, dict]:
+    key = os.getenv("BINANCE_TR_API_KEY", "").strip()
+    secret = os.getenv("BINANCE_TR_API_SECRET", "").strip()
+    if not key or not secret:
+        raise HTTPException(status_code=503, detail="Binance TR API anahtarı sunucuda yapılandırılmamış")
+    values = dict(params)
+    values["recvWindow"] = 5000
+    values["timestamp"] = int(time.time() * 1000)
+    query = urlencode(values)
+    values["signature"] = hmac.new(secret.encode(), query.encode(), hashlib.sha256).hexdigest()
+    return values, {"X-MBX-APIKEY": key}
+
+
+async def _request(method: str, path: str, params=None, signed=False):
+    values = dict(params or {})
+    headers = {}
+    if signed:
+        values, headers = _signed_params(values)
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.request(method, BASE_URL + path,
+                                            params=values if method == "GET" else None,
+                                            data=values if method != "GET" else None,
+                                            headers=headers)
+            response.raise_for_status()
+            payload = response.json()
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=502, detail="Binance TR isteği başarısız; API izinlerini ve sembol kurallarını kontrol edin") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Binance TR bağlantısı kurulamadı") from exc
+    if isinstance(payload, dict) and payload.get("code") not in (None, 0, "0"):
+        raise HTTPException(status_code=502, detail="Binance TR: " + str(payload.get("msg", "API hatası"))[:180])
+    return payload.get("data", payload) if isinstance(payload, dict) else payload
+
+
+async def account():
+    data = await _request("GET", "/open/v1/account/spot", signed=True)
+    assets = []
+    for item in data.get("accountAssets", []):
+        free = Decimal(str(item.get("free", "0")))
+        locked = Decimal(str(item.get("locked", "0")))
+        if free or locked:
+            assets.append({"asset": item["asset"], "free": str(free),
+                           "locked": str(locked), "total": str(free + locked)})
+    return {
+        "connected": True, "exchange": "Binance TR", "account_type": "SPOT",
+        "can_trade": bool(data.get("canTrade")),
+        "try_maker_commission": data.get("fiatMakerCommission"),
+        "try_taker_commission": data.get("fiatTakerCommission"),
+        "balances": assets,
+        "withdrawals_not_used": True,
+    }
+
+
+async def symbols():
+    data = await _request("GET", "/open/v1/common/symbols")
+    return data.get("list", []) if isinstance(data, dict) else data
+
+
+async def preflight():
+    if not configured():
+        return {"configured": False, "connected": False, "live_trading_enabled": False,
+                "budget_try": str(budget_try()),
+                "status": "API anahtarı bekleniyor; gerçek emir gönderilemez."}
+    snapshot = await account()
+    try_assets = {x["asset"]: Decimal(x["free"]) for x in snapshot["balances"]}
+    free_try = try_assets.get("TRY", Decimal("0"))
+    return {
+        "configured": True, "connected": True, "can_trade": snapshot["can_trade"],
+        "budget_try": str(budget_try()), "free_try": str(free_try),
+        "live_trading_enabled": live_enabled(),
+        "eligible_budget_try": str(min(budget_try(), free_try)),
+        "status": ("Gerçek işlem kapalı; önce deneme ve sembol minimumları kontrol edilmeli."
+                   if not live_enabled() else
+                   "Canlı emir izni açık; otomatik strateji ayrıca güvenlik kontrollerinden geçmeli."),
+    }
+
+
+async def market_buy(symbol: str, spend_try: Decimal):
+    """Market BUY using quoteOrderQty, strictly capped at the configured 10 TRY budget."""
+    if not live_enabled():
+        raise HTTPException(status_code=423, detail="Canlı işlem sunucuda kapalı")
+    spend = Decimal(spend_try)
+    if spend <= 0 or spend > budget_try() or spend > DEFAULT_BUDGET_TRY:
+        raise HTTPException(status_code=400, detail="Emir 10 TL toplam bütçe sınırını aşıyor")
+    symbols_list = await symbols()
+    meta = next((x for x in symbols_list if x.get("symbol") == symbol), None)
+    if not meta or not meta.get("spotTradingEnable", False):
+        raise HTTPException(status_code=400, detail="İşlem çifti bulunamadı veya Spot işlemi kapalı")
+    quote = str(meta.get("quoteAsset", ""))
+    if quote != "TRY":
+        raise HTTPException(status_code=400, detail="10 TL bütçeli bot yalnızca TRY kotasyonlu çiftlerde işlem yapabilir")
+    filters = {f.get("filterType"): f for f in meta.get("filters", [])}
+    notional = filters.get("NOTIONAL", {})
+    minimum = Decimal(str(notional.get("minNotional", "0")))
+    if spend < minimum:
+        raise HTTPException(status_code=400, detail=f"Minimum emir {minimum} TRY; bütçe {spend} TRY. Emir gönderilmedi.")
+    return await _request("POST", "/open/v1/orders",
+                          {"symbol": symbol, "side": 0, "type": 2,
+                           "quoteOrderQty": format(spend, "f")}, signed=True)
