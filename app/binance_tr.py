@@ -14,6 +14,7 @@ import httpx
 from fastapi import HTTPException
 
 BASE_URL = "https://www.binance.tr"
+MARKET_DATA_URL = "https://api.binance.me"
 DEFAULT_BUDGET_TRY = Decimal("100.00")
 
 
@@ -141,3 +142,58 @@ async def market_buy(symbol: str, spend_try: Decimal):
     return await _request("POST", "/open/v1/orders",
                           {"symbol": symbol, "side": 0, "type": 2,
                            "quoteOrderQty": format(spend, "f")}, signed=True)
+
+
+async def klines(symbol: str, interval: str = "15m", limit: int = 120):
+    """Public MAIN-market candles. Binance TR documents underscore-free symbols here."""
+    allowed = {"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d"}
+    if interval not in allowed:
+        raise HTTPException(status_code=400, detail="Desteklenmeyen mum aralığı")
+    meta = next((x for x in await symbols() if x.get("symbol") == symbol), None)
+    if not meta or int(meta.get("type", 1)) != 1 or meta.get("quoteAsset") != "TRY":
+        raise HTTPException(status_code=400, detail="Yalnızca Binance TR ana pazar TRY pariteleri desteklenir")
+    params = {"symbol": symbol.replace("_", ""), "interval": interval,
+              "limit": max(30, min(int(limit), 500))}
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.get(MARKET_DATA_URL + "/api/v1/klines", params=params)
+            response.raise_for_status()
+            payload = response.json()
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Binance TR mum verisi alınamadı") from exc
+    if isinstance(payload, dict) and payload.get("code") not in (None, 0, "0"):
+        raise HTTPException(status_code=502, detail="Binance TR mum verisi hatası")
+    rows = payload.get("data", payload) if isinstance(payload, dict) else payload
+    return [{"open_time": int(r[0]), "open": str(r[1]), "high": str(r[2]),
+             "low": str(r[3]), "close": str(r[4]), "volume": str(r[5]),
+             "close_time": int(r[6])} for r in rows]
+
+
+async def market_sell(symbol: str, quantity: Decimal):
+    """Market SELL of an owned base asset; quantity is capped by free balance."""
+    if not live_enabled():
+        raise HTTPException(status_code=423, detail="Canlı işlem sunucuda kapalı")
+    qty = Decimal(quantity)
+    if qty <= 0:
+        raise HTTPException(status_code=400, detail="Satış miktarı geçersiz")
+    meta = next((x for x in await symbols() if x.get("symbol") == symbol), None)
+    if not meta or not meta.get("spotTradingEnable", False) or meta.get("quoteAsset") != "TRY":
+        raise HTTPException(status_code=400, detail="İşlem çifti bulunamadı veya TRY Spot işlemi kapalı")
+    wallet = await account()
+    if not wallet["can_trade"]:
+        raise HTTPException(status_code=403, detail="Binance TR hesabında Spot işlem izni kapalı")
+    base = meta.get("baseAsset")
+    free_base = next((Decimal(x["free"]) for x in wallet["balances"] if x["asset"] == base), Decimal("0"))
+    if qty > free_base:
+        raise HTTPException(status_code=400, detail="Satış miktarı kullanılabilir coin bakiyesinden fazla")
+    filters = {f.get("filterType"): f for f in meta.get("filters", [])}
+    lot = filters.get("LOT_SIZE", {})
+    step = Decimal(str(lot.get("stepSize", "0")))
+    minimum = Decimal(str(lot.get("minQty", "0")))
+    if step > 0:
+        qty = (qty // step) * step
+    if qty < minimum or qty <= 0:
+        raise HTTPException(status_code=400, detail="Satış miktarı paritenin minimum lot kuralının altında")
+    return await _request("POST", "/open/v1/orders",
+                          {"symbol": symbol, "side": 1, "type": 2,
+                           "quantity": format(qty, "f")}, signed=True)
