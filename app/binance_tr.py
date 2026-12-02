@@ -129,8 +129,9 @@ async def market_buy(symbol: str, spend_try: Decimal):
     filters = {f.get("filterType"): f for f in meta.get("filters", [])}
     notional = filters.get("NOTIONAL", {})
     minimum = Decimal(str(notional.get("minNotional", "0")))
-    if spend < minimum:
-        raise HTTPException(status_code=400, detail=f"Minimum emir {minimum} TRY; bütçe {spend} TRY. Emir gönderilmedi.")
+    # Binance TR lists a 10 TRY minimum order size for TRY pairs. With a hard 10 TRY wallet cap there is no fee/exit buffer.
+    if spend <= minimum or spend <= Decimal("10"):
+        raise HTTPException(status_code=400, detail=f"Emir reddedildi: Binance TR minimumu {minimum} TRY ve 10 TRY bütçe komisyon/çıkış payı bırakmıyor.")
     wallet = await account()
     if not wallet["can_trade"]:
         raise HTTPException(status_code=403, detail="Binance TR hesabında Spot işlem izni kapalı")
