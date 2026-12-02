@@ -31,7 +31,7 @@ app = FastAPI(title="F-TRADE", version="2.0.0",
 @app.get("/health")
 async def health():
     return {"status": "ok", "app": "F-TRADE", "version": app.version, "mode": "paper-plus-binance-tr",
-            "binance_tr_configured": binance_tr_configured(), "live_trading_enabled": binance_tr_live_enabled()}
+            "binance_tr_configured": binance_tr_configured(), "live_trading_enabled": False}
 
 
 
@@ -62,10 +62,10 @@ async def binance_tr_try_symbols():
 @app.get("/trader/config")
 async def trader_config():
     return {"exchange": "Binance TR", "market": "Spot", "budget_try": str(binance_tr_budget()),
-            "max_order_try": "10.00", "daily_loss_limit_try": "0.10",
-            "max_open_positions": 1, "live_trading_enabled": binance_tr_live_enabled(),
-            "automatic_execution": False,
-            "reason": "Otomatik gerçek emirler, hesap/komisyon/sembol minimumu doğrulanıp ayrı risk motoru tamamlanana kadar kapalı."}
+            "max_order_try": "10.00",
+            "max_open_positions": 1, "live_trading_enabled": False,
+            "automatic_execution": False, "risk_engine_ready": False,
+            "reason": "Gerçek otomatik emirler, hesap/komisyon/sembol minimumu doğrulanıp günlük zarar kilidi ve pozisyon izleme tamamlanana kadar kapalı."}
 
 
 @app.get("/trader/preflight")
