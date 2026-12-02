@@ -88,7 +88,7 @@ async def trader_scan():
         catalog = await binance_tr_symbols()
         eligible = []
         for meta in catalog:
-            if (meta.get("quoteAsset") != "TRY" or meta.get("type", 1) != 1
+            if (meta.get("quoteAsset") != "TRY" or int(meta.get("type", 1)) != 1
                     or not meta.get("spotTradingEnable", False)):
                 continue
             filters = {f.get("filterType"): f for f in meta.get("filters", [])}
@@ -103,7 +103,7 @@ async def trader_scan():
         # Bound the scan cost; order by symbol for reproducible, predictable API usage.
         eligible = sorted(eligible, key=lambda x: str(x.get("symbol", "")))[:20]
         btc_meta = next((x for x in catalog if x.get("baseAsset") == "BTC"
-                         and x.get("quoteAsset") == "TRY" and x.get("type", 1) == 1), None)
+                         and x.get("quoteAsset") == "TRY" and int(x.get("type", 1)) == 1), None)
         btc_rows = await binance_tr_klines(btc_meta["symbol"], "15m", 300) if btc_meta else []
         now_ms = int(time.time() * 1000)
 
