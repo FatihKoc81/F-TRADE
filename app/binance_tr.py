@@ -187,7 +187,7 @@ async def market_sell(symbol: str, quantity: Decimal):
     if qty > free_base:
         raise HTTPException(status_code=400, detail="Satış miktarı kullanılabilir coin bakiyesinden fazla")
     filters = {f.get("filterType"): f for f in meta.get("filters", [])}
-    lot = filters.get("LOT_SIZE", {})
+    lot = filters.get("MARKET_LOT_SIZE") or filters.get("LOT_SIZE", {})
     step = Decimal(str(lot.get("stepSize", "0")))
     minimum = Decimal(str(lot.get("minQty", "0")))
     if step > 0:
@@ -197,3 +197,44 @@ async def market_sell(symbol: str, quantity: Decimal):
     return await _request("POST", "/open/v1/orders",
                           {"symbol": symbol, "side": 1, "type": 2,
                            "quantity": format(qty, "f")}, signed=True)
+
+async def order_detail(order_id: str):
+    """Query exchange-side order status after submission; never assume an order filled."""
+    return await _request("GET", "/open/v1/orders/detail",
+                          {"orderId": str(order_id)}, signed=True)
+
+
+async def oco_sell(symbol: str, quantity: Decimal, take_profit: Decimal,
+                   stop_price: Decimal, stop_limit_price: Decimal):
+    """Place exchange-native OCO exits for an existing spot balance."""
+    if not live_enabled():
+        raise HTTPException(status_code=423, detail="Canlı işlem sunucuda kapalı")
+    qty, tp, stop, stop_limit = map(Decimal, (quantity, take_profit, stop_price, stop_limit_price))
+    if min(qty, tp, stop, stop_limit) <= 0 or not stop_limit < stop < tp:
+        raise HTTPException(status_code=400, detail="OCO fiyat sırası geçersiz")
+    meta = next((x for x in await symbols() if x.get("symbol") == symbol), None)
+    if not meta or not meta.get("spotTradingEnable", False) or meta.get("quoteAsset") != "TRY":
+        raise HTTPException(status_code=400, detail="Yalnızca açık TRY Spot paritesi için OCO kurulabilir")
+    wallet = await account()
+    base = meta.get("baseAsset")
+    free_base = next((Decimal(x["free"]) for x in wallet["balances"] if x["asset"] == base), Decimal("0"))
+    filters = {f.get("filterType"): f for f in meta.get("filters", [])}
+    lot = filters.get("LOT_SIZE", {})
+    step = Decimal(str(lot.get("stepSize", "0")))
+    minimum = Decimal(str(lot.get("minQty", "0")))
+    if step > 0:
+        qty = (qty // step) * step
+    if qty < minimum or qty > free_base:
+        raise HTTPException(status_code=400, detail="OCO miktarı serbest coin bakiyesi veya lot kuralına uymuyor")
+    price_filter = filters.get("PRICE_FILTER", {})
+    tick = Decimal(str(price_filter.get("tickSize", "0")))
+    if tick > 0:
+        tp = (tp // tick) * tick
+        stop = (stop // tick) * tick
+        stop_limit = (stop_limit // tick) * tick
+    if not stop_limit < stop < tp:
+        raise HTTPException(status_code=400, detail="Fiyat adımına yuvarlama sonrası OCO sırası bozuldu")
+    return await _request("POST", "/open/v1/orders/oco",
+                          {"symbol": symbol, "side": 1, "quantity": format(qty, "f"),
+                           "price": format(tp, "f"), "stopPrice": format(stop, "f"),
+                           "stopLimitPrice": format(stop_limit, "f")}, signed=True)
