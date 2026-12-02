@@ -62,7 +62,7 @@ async def binance_tr_try_symbols():
 @app.get("/trader/config")
 async def trader_config():
     return {"exchange": "Binance TR", "market": "Spot", "budget_try": str(binance_tr_budget()),
-            "max_order_try": "10.00",
+            "max_order_try": "100.00",
             "max_open_positions": 1, "live_trading_enabled": False,
             "automatic_execution": False, "risk_engine_ready": False,
             "reason": "Gerçek otomatik emirler, hesap/komisyon/sembol minimumu doğrulanıp günlük zarar kilidi ve pozisyon izleme tamamlanana kadar kapalı."}
