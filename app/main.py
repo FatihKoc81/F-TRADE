@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from app.paper import auto_loop, engine, SYMBOLS, INTERVAL, top_volume_symbols
 from app import brain
+from app.binance_account import account_snapshot, credentials_configured
 
 
 @asynccontextmanager
@@ -22,15 +23,35 @@ async def lifespan(app: FastAPI):
         pass
 
 
-app = FastAPI(title="F-TRADE", version="1.8.0",
-              description="Research and paper trading only. Live orders disabled.",
+app = FastAPI(title="F-TRADE", version="1.9.0",
+              description="Binance Spot account read-only connection and paper trading. Live orders disabled.",
               lifespan=lifespan)
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "app": "F-TRADE", "version": app.version, "mode": "paper-only",
-            "live_trading_enabled": False}
+    return {"status": "ok", "app": "F-TRADE", "version": app.version, "mode": "paper-plus-readonly-account",
+            "binance_account_configured": credentials_configured(), "live_trading_enabled": False}
+
+
+@app.get("/binance/status")
+async def binance_status():
+    return {"exchange": "Binance", "account_type": "Spot",
+            "configured": credentials_configured(), "connected": False,
+            "live_trading_enabled": False,
+            "message": "API anahtarları sunucuda tanımlandığında hesap bağlantısı kurulabilir."}
+
+
+@app.get("/binance/account")
+async def binance_account():
+    return await account_snapshot()
+
+
+@app.get("/binance/balances")
+async def binance_balances():
+    snapshot = await account_snapshot()
+    return {"connected": snapshot["connected"], "account_type": snapshot["account_type"],
+            "balances": snapshot["balances"], "permissions": snapshot["permissions"]}
 
 
 @app.get("/market/ticker/{symbol}")
