@@ -24,7 +24,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="F-TRADE", version="2.0.0",
-              description="Binance TR Spot integration with 10 TRY budget guard and paper trading.",
+              description="Binance TR Spot integration with 100 TRY budget guard and paper trading.",
               lifespan=lifespan)
 
 
