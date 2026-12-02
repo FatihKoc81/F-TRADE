@@ -3,6 +3,7 @@ import subprocess
 from pathlib import Path
 import json
 import re
+import time
 import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
@@ -77,6 +78,83 @@ async def trader_config():
 @app.get("/trader/preflight")
 async def trader_preflight():
     return await binance_tr_preflight()
+
+@app.get("/trader/scan")
+async def trader_scan():
+    """Read-only live-market scan: applies the existing strategy brain to TRY Spot pairs."""
+    if not binance_tr_configured():
+        raise HTTPException(status_code=503, detail="Önce Binance TR API anahtarı yapılandırılmalı")
+    try:
+        catalog = await binance_tr_symbols()
+        eligible = []
+        for meta in catalog:
+            if (meta.get("quoteAsset") != "TRY" or meta.get("type", 1) != 1
+                    or not meta.get("spotTradingEnable", False)):
+                continue
+            filters = {f.get("filterType"): f for f in meta.get("filters", [])}
+            notional = filters.get("NOTIONAL") or {}
+            try:
+                minimum = float(notional.get("minNotional", 0) or 0)
+            except (TypeError, ValueError):
+                minimum = 0
+            if minimum >= 90:
+                continue
+            eligible.append(meta)
+        # Bound the scan cost; order by symbol for reproducible, predictable API usage.
+        eligible = sorted(eligible, key=lambda x: str(x.get("symbol", "")))[:20]
+        btc_meta = next((x for x in catalog if x.get("baseAsset") == "BTC"
+                         and x.get("quoteAsset") == "TRY" and x.get("type", 1) == 1), None)
+        btc_rows = await binance_tr_klines(btc_meta["symbol"], "15m", 300) if btc_meta else []
+        now_ms = int(time.time() * 1000)
+
+        def candles(rows):
+            return [[r["open_time"], float(r["open"]), float(r["high"]),
+                     float(r["low"]), float(r["close"]), float(r["volume"]),
+                     r["close_time"]] for r in rows if r["close_time"] < now_ms]
+
+        btc = candles(btc_rows)
+        regime = brain.market_regime(btc)
+        btc_features = brain.features(btc) if len(btc) >= brain.MIN_HISTORY else None
+        btc_roc = btc_features["roc36"][-1] if btc_features else None
+
+        semaphore = asyncio.Semaphore(4)
+        async def inspect(meta):
+            async with semaphore:
+                symbol = meta["symbol"]
+                try:
+                    rows = await binance_tr_klines(symbol, "15m", 300)
+                    bars = candles(rows)
+                    result = brain.evaluate(
+                        bars, {name: 1.0 for name in brain.STRATEGIES},
+                        dict(brain.DEFAULT_PARAMS), regime=regime, btc_roc36=btc_roc
+                    )
+                    return {
+                        "symbol": symbol, "signal": result.get("signal", "WAIT"),
+                        "score": result.get("score", 0), "threshold": result.get("threshold"),
+                        "price_try": result.get("price"), "rsi": result.get("rsi"),
+                        "volume_ratio": result.get("volume_ratio"),
+                        "reason": result.get("reason"), "strategies": result.get("strategies", {}),
+                        "closed_candles": len(bars), "min_notional_try": (
+                            {f.get("filterType"): f for f in meta.get("filters", [])}
+                            .get("NOTIONAL", {}).get("minNotional")
+                        ),
+                    }
+                except Exception as exc:
+                    return {"symbol": symbol, "signal": "WAIT",
+                            "reason": "scan_error", "detail": str(exc)[:160]}
+        results = await asyncio.gather(*(inspect(meta) for meta in eligible))
+        results.sort(key=lambda x: (x.get("signal") == "BUY", x.get("score", 0)), reverse=True)
+        return {
+            "mode": "read_only_scan", "exchange": "Binance TR", "interval": "15m",
+            "market_regime": regime, "symbols_checked": len(results),
+            "buy_candidates": sum(x.get("signal") == "BUY" for x in results),
+            "live_trading_enabled": False, "automatic_execution": False,
+            "budget_try": str(binance_tr_budget()), "items": results,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"TRY parite taraması başarısız: {str(exc)[:200]}") from exc
 
 
 @app.get("/market/ticker/{symbol}")
