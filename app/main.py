@@ -1,4 +1,5 @@
 import asyncio
+import os
 import subprocess
 from pathlib import Path
 import json
@@ -17,7 +18,10 @@ from app.binance_tr import account as binance_tr_account, configured as binance_
 async def lifespan(app: FastAPI):
     try_store.initialize()
     # Respect the persisted user start/stop choice across server restarts.
-    task = asyncio.create_task(auto_loop())
+    # FTRADE_PAPER_LOOP=false on the live Binance TR service: the paper engine scans 100 Binance pairs a
+    # minute from the same IP and got it banned (HTTP 418) for the live bot's candles.
+    paper_on = os.getenv("FTRADE_PAPER_LOOP", "true").strip().lower() != "false"
+    task = asyncio.create_task(auto_loop() if paper_on else asyncio.sleep(0))
     live_task = asyncio.create_task(auto_trader.loop(trader_scan))
     yield
     for t in (task, live_task):
@@ -271,7 +275,7 @@ async def trader_scan():
             eligible = _rank_try_markets(eligible, ticker_rows)
         except Exception:
             eligible.sort(key=lambda m: str(m.get("symbol", "")))
-        eligible = eligible[:20]
+        eligible = eligible[:12]
         btc_meta = next((x for x in catalog if x.get("baseAsset") == "BTC"
                          and x.get("quoteAsset") == "TRY" and _binance_tr_market_type(x) == 1), None)
         btc_rows = await binance_tr_klines(btc_meta["symbol"], "15m", 300) if btc_meta else []

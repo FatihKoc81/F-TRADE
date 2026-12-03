@@ -55,6 +55,10 @@ def fake(monkeypatch, tmp_path):
     async def no_sleep(_):
         return None
     monkeypatch.setattr(at.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(at, "SCAN_EVERY", 0)
+    async def last_price(symbol):
+        return f.price
+    monkeypatch.setattr(ex, "last_price", last_price, raising=False)
     return f
 
 

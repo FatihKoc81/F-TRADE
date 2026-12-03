@@ -89,9 +89,25 @@ async def account():
     }
 
 
+_SYMBOLS_CACHE = {"t": 0.0, "v": None}
+
+
 async def symbols():
+    if _SYMBOLS_CACHE["v"] is not None and time.time() - _SYMBOLS_CACHE["t"] < 600:
+        return _SYMBOLS_CACHE["v"]
     data = await _request("GET", "/open/v1/common/symbols")
-    return data.get("list", []) if isinstance(data, dict) else data
+    out = data.get("list", []) if isinstance(data, dict) else data
+    _SYMBOLS_CACHE.update(t=time.time(), v=out)
+    return out
+
+
+async def last_price(symbol: str) -> Decimal:
+    """Latest trade price from www.binance.tr (light, not on the api.binance.me weight budget)."""
+    data = await _request("GET", "/open/v1/market/agg-trades", {"symbol": symbol, "limit": 1})
+    rows = data.get("list", []) if isinstance(data, dict) else (data or [])
+    if not rows:
+        raise HTTPException(status_code=502, detail="Binance TR son fiyat alınamadı")
+    return Decimal(str(rows[-1].get("p")))
 
 
 async def preflight():

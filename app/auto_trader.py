@@ -66,9 +66,16 @@ def _balances(wallet):
     return out
 
 
+SCAN_EVERY = int(os.getenv("BINANCE_TR_SCAN_EVERY", "900") or 900)   # 15m candles: one scan per candle
+_LAST_SCAN = {"t": 0.0}
+
+
 async def _price(symbol: str) -> Decimal:
-    rows = await ex.klines(symbol, "1m", 30)
-    return _d(rows[-1]["close"]) if rows else Decimal("0")
+    try:
+        return await ex.last_price(symbol)
+    except Exception:
+        rows = await ex.klines(symbol, "1m", 30)
+        return _d(rows[-1]["close"]) if rows else Decimal("0")
 
 
 def oco_prices(entry: Decimal, stop: Decimal, target: Decimal):
@@ -159,6 +166,9 @@ async def tick(scan_fn):
 
     # 2) flat -> look for one new entry
     free_try = bal.get("TRY", (Decimal(0), Decimal(0)))[0]
+    if time.time() - _LAST_SCAN["t"] < SCAN_EVERY:
+        return {"action": "wait", "reason": "sonraki 15 dk mum taraması bekleniyor"}
+    _LAST_SCAN["t"] = time.time()
     scan = await scan_fn()
     items = [x for x in scan.get("items", [])
              if by_symbol.get(x.get("symbol"), {}).get("ocoEnable", False)]
