@@ -107,11 +107,12 @@ def test_dex_endpoints_paper_only():
 
 
 
-def test_binance_tr_budget_is_capped_at_ten_try():
+def test_binance_tr_budget_is_capped_at_one_hundred_try():
     body = client.get("/trader/config").json()
     assert body["exchange"] == "Binance TR"
-    assert body["budget_try"] == "10"
-    assert body["max_order_try"] == "10.00"
+    assert body["budget_try"] == "100"
+    assert body["max_order_try"] == "90.00"
+    assert body["reserve_try"] == "10.00"
     assert body["live_trading_enabled"] is False
     assert body["automatic_execution"] is False
 
