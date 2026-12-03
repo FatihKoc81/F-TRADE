@@ -144,6 +144,20 @@ async def market_buy(symbol: str, spend_try: Decimal):
                            "quoteOrderQty": format(spend, "f")}, signed=True)
 
 
+KLINE_URLS = [
+    (MARKET_DATA_URL + "/api/v3/klines", False),
+    (MARKET_DATA_URL + "/api/v1/klines", False),
+    (BASE_URL + "/open/v1/market/klines", True),
+]
+
+
+def kline_sources(symbol: str, interval: str, limit: int):
+    """Public candle endpoints in order; the last one takes the underscore symbol."""
+    for url, underscore in KLINE_URLS:
+        yield url, {"symbol": symbol if underscore else symbol.replace("_", ""),
+                    "interval": interval, "limit": limit}
+
+
 async def klines(symbol: str, interval: str = "15m", limit: int = 120):
     """Public MAIN-market candles. Binance TR documents underscore-free symbols here."""
     allowed = {"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d"}
@@ -152,21 +166,42 @@ async def klines(symbol: str, interval: str = "15m", limit: int = 120):
     meta = next((x for x in await symbols() if x.get("symbol") == symbol), None)
     if not meta or int(meta.get("type", 1)) != 1 or meta.get("quoteAsset") != "TRY":
         raise HTTPException(status_code=400, detail="Yalnızca Binance TR ana pazar TRY pariteleri desteklenir")
-    params = {"symbol": symbol.replace("_", ""), "interval": interval,
-              "limit": max(30, min(int(limit), 500))}
-    try:
-        async with httpx.AsyncClient(timeout=20) as client:
-            response = await client.get(MARKET_DATA_URL + "/api/v1/klines", params=params)
-            response.raise_for_status()
+    lim = max(30, min(int(limit), 500))
+    rows, errors = None, []
+    for url, params in kline_sources(symbol, interval, lim):
+        try:
+            async with httpx.AsyncClient(timeout=20) as client:
+                response = await client.get(url, params=params)
+            if response.status_code != 200:
+                errors.append(f"{url}:{response.status_code}")
+                continue
             payload = response.json()
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail="Binance TR mum verisi alınamadı") from exc
-    if isinstance(payload, dict) and payload.get("code") not in (None, 0, "0"):
-        raise HTTPException(status_code=502, detail="Binance TR mum verisi hatası")
-    rows = payload.get("data", payload) if isinstance(payload, dict) else payload
-    return [{"open_time": int(r[0]), "open": str(r[1]), "high": str(r[2]),
-             "low": str(r[3]), "close": str(r[4]), "volume": str(r[5]),
-             "close_time": int(r[6])} for r in rows]
+        except (httpx.HTTPError, ValueError) as exc:
+            errors.append(f"{url}:{type(exc).__name__}")
+            continue
+        if isinstance(payload, dict) and payload.get("code") not in (None, 0, "0"):
+            errors.append(f"{url}:code {payload.get('code')}")
+            continue
+        data = payload.get("data", payload) if isinstance(payload, dict) else payload
+        if isinstance(data, dict):
+            data = data.get("list") or data.get("klines") or []
+        if data:
+            rows = data
+            break
+    if rows is None:
+        raise HTTPException(status_code=502, detail="Binance TR mum verisi alınamadı: " + "; ".join(errors)[:300])
+    return [_kline_row(r) for r in rows]
+
+
+def _kline_row(r):
+    if isinstance(r, dict):
+        g = lambda *k: next((r[x] for x in k if x in r), 0)
+        return {"open_time": int(g("openTime", "t")), "open": str(g("open", "o")), "high": str(g("high", "h")),
+                "low": str(g("low", "l")), "close": str(g("close", "c")), "volume": str(g("volume", "v")),
+                "close_time": int(g("closeTime", "T"))}
+    return {"open_time": int(r[0]), "open": str(r[1]), "high": str(r[2]),
+            "low": str(r[3]), "close": str(r[4]), "volume": str(r[5]),
+            "close_time": int(r[6])}
 
 
 async def market_sell(symbol: str, quantity: Decimal):

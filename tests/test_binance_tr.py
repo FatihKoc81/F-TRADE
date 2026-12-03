@@ -22,3 +22,17 @@ def test_binance_tr_credentials_are_server_side(monkeypatch):
     monkeypatch.delenv("BINANCE_TR_API_KEY", raising=False)
     monkeypatch.delenv("BINANCE_TR_API_SECRET", raising=False)
     assert configured() is False
+
+
+def test_kline_sources_fallback_order():
+    from app.binance_tr import kline_sources
+    srcs = list(kline_sources("BTC_TRY", "15m", 100))
+    assert srcs[0][1]["symbol"] == "BTCTRY" and srcs[-1][1]["symbol"] == "BTC_TRY"
+    assert "/api/v3/klines" in srcs[0][0]
+
+
+def test_kline_row_dict_and_list():
+    from app.binance_tr import _kline_row
+    a = _kline_row([1, "1", "2", "0.5", "1.5", "10", 2])
+    b = _kline_row({"openTime": 1, "open": "1", "high": "2", "low": "0.5", "close": "1.5", "volume": "10", "closeTime": 2})
+    assert a == b
