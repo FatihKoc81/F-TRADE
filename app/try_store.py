@@ -5,6 +5,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from decimal import Decimal, InvalidOperation
 
 DEFAULT_DB = Path(__file__).resolve().parent.parent / "data" / "ftrade_try.sqlite3"
 
@@ -76,9 +77,9 @@ def snapshot(now: datetime | None = None) -> dict:
 def record_closed_trade(trade_id: str, net_pnl_try: str,
                         now: datetime | None = None) -> dict:
     """Idempotently record a reconciled, already-closed trade's net P/L."""
+    initialize()
     if not trade_id or len(trade_id) > 128:
         raise ValueError("trade_id is required and must be <=128 characters")
-    from decimal import Decimal, InvalidOperation
     try:
         pnl = Decimal(str(net_pnl_try))
     except (InvalidOperation, ValueError):
@@ -113,6 +114,7 @@ def record_closed_trade(trade_id: str, net_pnl_try: str,
 
 def open_position(position_id: str, symbol: str, quantity: str,
                   entry_order_id: str | None = None) -> dict:
+    initialize()
     if not all((position_id, symbol, quantity)):
         raise ValueError("position_id, symbol and quantity are required")
     with _connect() as conn:
@@ -132,6 +134,7 @@ def open_position(position_id: str, symbol: str, quantity: str,
 
 
 def close_position(position_id: str) -> bool:
+    initialize()
     with _connect() as conn:
         cur = conn.execute(
             "UPDATE try_positions SET status='CLOSED',closed_at=? WHERE position_id=? AND status='OPEN'",
