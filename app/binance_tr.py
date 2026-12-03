@@ -162,23 +162,57 @@ async def market_buy(symbol: str, spend_try: Decimal):
 
 # Binance TR MAIN-market pairs trade on Binance's shared order book, so Binance's public
 # candle mirrors carry the same prices when api.binance.me rate-limits or bans an IP (HTTP 418).
-BAN = {"until": 0.0}
+BAN = {"until": 0.0}          # latest ban end of any host (shown in status/tests)
+HOST_BAN: dict[str, float] = {}  # host -> ban end; a ban on api.binance.me does not block the other mirrors
 
 
-def note_ban(text: str, status: int):
-    """Binance answers 418 with 'IP banned until <ms>'; 429 means back off. Never retry inside a ban."""
+def _host(url: str) -> str:
+    return url.split("/")[2] if "://" in url else url
+
+
+def banned(url: str) -> float:
+    """Ban end for this URL's host (0 when free)."""
+    until = HOST_BAN.get(_host(url), 0.0)
+    return until if time.time() < until else 0.0
+
+
+def note_ban(text: str, status: int, url: str = ""):
+    """Binance answers 418 with 'IP banned until <ms>'; 429 means back off. Never retry a banned host."""
     import re
     m = re.search(r"until (\d{13})", text or "")
     until = int(m.group(1)) / 1000 if m else time.time() + (120 if status == 429 else 900)
     BAN["until"] = max(BAN["until"], until + 5)
+    if url:
+        HOST_BAN[_host(url)] = max(HOST_BAN.get(_host(url), 0.0), until + 5)
 
 
+# data-api.binance.vision is Binance's public market-data host (separate limits), so it goes first;
+# api.binance.me (Binance TR) and api.binance.com follow; www.binance.tr only knows NEXT-market pairs.
 KLINE_URLS = [
-    (MARKET_DATA_URL + "/api/v3/klines", False),
     ("https://data-api.binance.vision/api/v3/klines", False),
+    (MARKET_DATA_URL + "/api/v3/klines", False),
     ("https://api.binance.com/api/v3/klines", False),
     (BASE_URL + "/open/v1/market/klines", True),
 ]
+
+
+async def public_get(urls, params=None, timeout=15):
+    """GET the first non-banned URL that answers 200; records bans. Returns parsed JSON or raises."""
+    errors = []
+    for url in urls:
+        if banned(url):
+            errors.append(f"{_host(url)}:ban"); continue
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                r = await client.get(url, params=params)
+            if r.status_code in (418, 429):
+                note_ban(r.text, r.status_code, url)
+            if r.status_code == 200:
+                return r.json()
+            errors.append(f"{_host(url)}:{r.status_code}")
+        except (httpx.HTTPError, ValueError) as exc:
+            errors.append(f"{_host(url)}:{type(exc).__name__}")
+    raise RuntimeError("; ".join(errors))
 
 
 def kline_sources(symbol: str, interval: str, limit: int):
@@ -199,23 +233,23 @@ async def klines(symbol: str, interval: str = "15m", limit: int = 120):
     lim = max(30, min(int(limit), 500))
     rows, errors = None, []
     for url, params in kline_sources(symbol, interval, lim):
-        if "binance.tr" not in url and time.time() < BAN["until"]:
-            errors.append(f"{url}:ban until {int(BAN['until'])}")
+        if banned(url):
+            errors.append(f"{_host(url)}:yasaklı {time.strftime('%H:%M', time.gmtime(banned(url)))} UTC'ye kadar")
             continue
         try:
             async with httpx.AsyncClient(timeout=20) as client:
                 response = await client.get(url, params=params)
             if response.status_code in (418, 429):
-                note_ban(response.text, response.status_code)
+                note_ban(response.text, response.status_code, url)
             if response.status_code != 200:
-                errors.append(f"{url}:{response.status_code}")
+                errors.append(f"{_host(url)}:{response.status_code}")
                 continue
             payload = response.json()
         except (httpx.HTTPError, ValueError) as exc:
-            errors.append(f"{url}:{type(exc).__name__}")
+            errors.append(f"{_host(url)}:{type(exc).__name__}")
             continue
         if isinstance(payload, dict) and payload.get("code") not in (None, 0, "0"):
-            errors.append(f"{url}:code {payload.get('code')}")
+            errors.append(f"{_host(url)}:code {payload.get('code')}")
             continue
         data = payload.get("data", payload) if isinstance(payload, dict) else payload
         if isinstance(data, dict):
@@ -223,7 +257,7 @@ async def klines(symbol: str, interval: str = "15m", limit: int = 120):
         if data:
             rows = data
             break
-        errors.append(f"{url}:empty")
+        errors.append(f"{_host(url)}:boş")
     if rows is None:
         raise HTTPException(status_code=502, detail="Binance TR mum verisi alınamadı: " + "; ".join(errors)[:300])
     return [_kline_row(r) for r in rows]

@@ -48,3 +48,13 @@ def test_note_ban_parses_until():
     binance_tr.note_ban("slow down", 429)
     assert time.time() + 100 < binance_tr.BAN["until"] < time.time() + 200
     binance_tr.BAN["until"] = 0
+
+
+def test_ban_is_per_host():
+    import time
+    from app import binance_tr
+    binance_tr.HOST_BAN.clear()
+    binance_tr.note_ban("IP banned until 9796313659395.", 418, "https://api.binance.me/api/v3/klines")
+    assert binance_tr.banned("https://api.binance.me/api/v3/ticker/24hr")
+    assert not binance_tr.banned("https://data-api.binance.vision/api/v3/klines")
+    binance_tr.HOST_BAN.clear(); binance_tr.BAN["until"] = 0

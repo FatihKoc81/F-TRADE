@@ -265,12 +265,9 @@ async def trader_scan():
             eligible.append(meta)
         # Prefer liquid markets when ticker turnover data is available.
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
-                ticker_response = await client.get("https://api.binance.me/api/v3/ticker/24hr")
-                if ticker_response.status_code != 200:
-                    ticker_response = await client.get("https://data-api.binance.vision/api/v3/ticker/24hr")
-                ticker_response.raise_for_status()
-                ticker_payload = ticker_response.json()
+            from app.binance_tr import public_get
+            ticker_payload = await public_get(["https://data-api.binance.vision/api/v3/ticker/24hr",
+                                               "https://api.binance.me/api/v3/ticker/24hr"])
             ticker_rows = ticker_payload.get("data", ticker_payload) if isinstance(ticker_payload, dict) else ticker_payload
             eligible = _rank_try_markets(eligible, ticker_rows)
         except Exception:
