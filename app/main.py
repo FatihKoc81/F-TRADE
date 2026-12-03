@@ -136,6 +136,33 @@ async def trader_readiness():
         "message": "Yerel SQLite risk defteri hazır; canlı emirler mutabakat ve OCO takibi tamamlanana kadar kilitli."
     }
 
+PROBE_URLS = [
+    "https://api.binance.me/api/v3/ping",
+    "https://www.binance.tr/open/v1/market/depth?symbol=BTC_TRY&limit=5",
+    "https://www.binance.tr/open/v1/market/trades?symbol=BTC_TRY&limit=5",
+    "https://www.binance.tr/open/v1/market/agg-trades?symbol=BTC_TRY&limit=5",
+    "https://min-api.cryptocompare.com/data/v2/histominute?fsym=BTC&tsym=TRY&limit=3&aggregate=15",
+    "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=try",
+    "https://www.okx.com/api/v5/market/candles?instId=BTC-TRY&bar=15m&limit=3",
+    "https://api.btcturk.com/api/v2/ticker?pairSymbol=BTCTRY",
+    "https://graph-api.btcturk.com/v1/klines/history?symbol=BTCTRY&resolution=15&from=0&to=9999999999",
+]
+
+
+@app.get("/binance-tr/probe")
+async def binance_tr_probe():
+    """Which public price sources answer from this server (status + first bytes, no secrets)."""
+    out = []
+    async with httpx.AsyncClient(timeout=12) as client:
+        for url in PROBE_URLS:
+            try:
+                r = await client.get(url)
+                out.append({"url": url, "status": r.status_code, "body": r.text[:160]})
+            except Exception as exc:
+                out.append({"url": url, "error": type(exc).__name__})
+    return out
+
+
 @app.get("/trader/auto/status")
 async def trader_auto_status():
     """Live auto-trader state, last decisions and risk ledger (no secrets)."""
