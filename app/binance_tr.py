@@ -162,6 +162,17 @@ async def market_buy(symbol: str, spend_try: Decimal):
 
 # Binance TR MAIN-market pairs trade on Binance's shared order book, so Binance's public
 # candle mirrors carry the same prices when api.binance.me rate-limits or bans an IP (HTTP 418).
+BAN = {"until": 0.0}
+
+
+def note_ban(text: str, status: int):
+    """Binance answers 418 with 'IP banned until <ms>'; 429 means back off. Never retry inside a ban."""
+    import re
+    m = re.search(r"until (\d{13})", text or "")
+    until = int(m.group(1)) / 1000 if m else time.time() + (120 if status == 429 else 900)
+    BAN["until"] = max(BAN["until"], until + 5)
+
+
 KLINE_URLS = [
     (MARKET_DATA_URL + "/api/v3/klines", False),
     ("https://data-api.binance.vision/api/v3/klines", False),
@@ -188,9 +199,14 @@ async def klines(symbol: str, interval: str = "15m", limit: int = 120):
     lim = max(30, min(int(limit), 500))
     rows, errors = None, []
     for url, params in kline_sources(symbol, interval, lim):
+        if "binance.tr" not in url and time.time() < BAN["until"]:
+            errors.append(f"{url}:ban until {int(BAN['until'])}")
+            continue
         try:
             async with httpx.AsyncClient(timeout=20) as client:
                 response = await client.get(url, params=params)
+            if response.status_code in (418, 429):
+                note_ban(response.text, response.status_code)
             if response.status_code != 200:
                 errors.append(f"{url}:{response.status_code}")
                 continue

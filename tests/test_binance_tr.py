@@ -36,3 +36,15 @@ def test_kline_row_dict_and_list():
     a = _kline_row([1, "1", "2", "0.5", "1.5", "10", 2])
     b = _kline_row({"openTime": 1, "open": "1", "high": "2", "low": "0.5", "close": "1.5", "volume": "10", "closeTime": 2})
     assert a == b
+
+
+def test_note_ban_parses_until():
+    import time
+    from app import binance_tr
+    binance_tr.BAN["until"] = 0
+    binance_tr.note_ban('{"msg":"IP banned until 9796313659395."}', 418)
+    assert binance_tr.BAN["until"] > 9796313659
+    binance_tr.BAN["until"] = 0
+    binance_tr.note_ban("slow down", 429)
+    assert time.time() + 100 < binance_tr.BAN["until"] < time.time() + 200
+    binance_tr.BAN["until"] = 0
