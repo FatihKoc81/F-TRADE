@@ -204,6 +204,30 @@ async def order_detail(order_id: str):
                           {"orderId": str(order_id)}, signed=True)
 
 
+async def order_detail_by_client_id(client_id: str):
+    """Recover an order using Binance TR's documented clientId query."""
+    if not client_id or len(client_id) > 64:
+        raise HTTPException(status_code=400, detail="clientId geçersiz")
+    return await _request("GET", "/open/v1/orders/detail",
+                          {"clientId": client_id}, signed=True)
+
+
+async def order_trades(symbol: str, order_id: str):
+    """Return exchange fills including per-fill commission for reconciliation."""
+    return await _request("GET", "/open/v1/orders/trades",
+                          {"symbol": symbol, "orderId": str(order_id), "limit": 1000},
+                          signed=True)
+
+
+async def all_orders(symbol: str, order_type: int = -1, limit: int = 500):
+    """Read exchange order history; never resubmits or changes an order."""
+    if not symbol or order_type not in {-1, 1, 2}:
+        raise HTTPException(status_code=400, detail="Emir geçmişi parametreleri geçersiz")
+    return await _request("GET", "/open/v1/orders",
+                          {"symbol": symbol, "type": order_type,
+                           "limit": max(1, min(int(limit), 1000))}, signed=True)
+
+
 async def oco_sell(symbol: str, quantity: Decimal, take_profit: Decimal,
                    stop_price: Decimal, stop_limit_price: Decimal):
     """Place exchange-native OCO exits for an existing spot balance."""
