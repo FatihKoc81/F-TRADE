@@ -60,6 +60,46 @@ import kotlin.math.abs
 
 private const val API = "http://127.0.0.1:8000"
 private const val START_BALANCE = 1000.0
+/** Real-money bot on Render (Binance TR, 100 TRY budget). Read-only from the app. */
+private const val LIVE_API = "https://f-trade-binance-tr-test.onrender.com"
+
+private class LiveState {
+    var loaded by mutableStateOf(false)
+    var error by mutableStateOf("")
+    var tryBalance by mutableStateOf(0.0)
+    var coins by mutableStateOf("")
+    var running by mutableStateOf(false)
+    var live by mutableStateOf(false)
+    var status by mutableStateOf("")
+    var position by mutableStateOf("")
+    var tradesToday by mutableStateOf(0)
+    var lastTick by mutableStateOf("")
+}
+
+private suspend fun refreshLive(live: LiveState) {
+    try {
+        val st = JSONObject(getUrl("$LIVE_API/trader/auto/status"))
+        live.running = st.optBoolean("running") && st.optBoolean("enabled")
+        live.live = st.optBoolean("live_trading_enabled")
+        val tick = st.optJSONObject("last_tick")
+        live.status = tick?.optString("reason").orEmpty()
+        live.lastTick = tick?.optString("t").orEmpty().let { if (it.length >= 16) it.substring(11, 16) + " UTC" else it }
+        live.tradesToday = st.optJSONObject("risk")?.optInt("trades_today") ?: 0
+        val pos = st.optJSONObject("position")
+        live.position = if (pos == null) "" else pos.optString("symbol") + " · " + pos.optString("quantity")
+        val acc = JSONObject(getUrl("$LIVE_API/binance-tr/account"))
+        val bal = acc.optJSONArray("balances")
+        var tl = 0.0; val other = mutableListOf<String>()
+        if (bal != null) for (i in 0 until bal.length()) {
+            val b = bal.getJSONObject(i); val t = b.optString("total").toDoubleOrNull() ?: 0.0
+            if (b.optString("asset") == "TRY") tl = t else if (t > 0) other += b.optString("asset")
+        }
+        live.tryBalance = tl; live.coins = other.joinToString(", ")
+        live.error = ""; live.loaded = true
+    } catch (e: Exception) {
+        live.error = "Canlı bot sunucusuna ulaşılamadı"
+    }
+}
 
 // Palette taken from the approved F-TRADE logo and portfolio mockup.
 private val Bg = Color(0xFF02060D)
@@ -440,6 +480,9 @@ private fun FTradeScreen() {
 
     val update = remember { UpdateState() }
     val installedVersion = remember { Updater.installedVersion(context) }
+    val live = remember { LiveState() }
+    var updateDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { while (true) { refreshLive(live); delay(30000) } }
 
     LaunchedEffect(Unit) {
         while (true) { refresh(ui); delay(15000) }
@@ -501,6 +544,8 @@ private fun FTradeScreen() {
     }
     val onStop = { action("/paper/auto/stop") { context.stopService(Intent(context, FTradeKeepAliveService::class.java)) } }
 
+    if (updateDialog) UpdateDialog(update, installedVersion, { startUpdate() }) { updateDialog = false }
+
     if (confirmReset) {
         AlertDialog(
             onDismissRequest = { confirmReset = false },
@@ -522,13 +567,14 @@ private fun FTradeScreen() {
                 .padding(horizontal = 12.dp).padding(top = 8.dp, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Header(ui.online)
+            Header(ui.online) { updateDialog = true; scope.launch { checkForUpdate(update, installedVersion); if (update.available && !update.downloading) startUpdate() } }
             if (tab == 0) {
                 // Compact notices so the portfolio page keeps its fixed layout.
                 if (!ui.online || ui.serverOutdated) NoticePill(
                     if (ui.online) "Termux sunucusu eski · ÖZET > GÜNCELLEME" else "Motor çevrimdışı · Termux'ta start-termux.sh",
                     Warn) { tab = 3 }
                 if (update.available) NoticePill("Yeni sürüm v${update.release?.version} · İNDİR VE KUR", Neon) { tab = 3; startUpdate() }
+                LiveCard(live)
                 PortfolioScreen(ui, Modifier.weight(1f))
             } else {
                 LazyColumn(
@@ -568,10 +614,10 @@ private fun NoticePill(text: String, color: Color, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Header(online: Boolean) {
+private fun Header(online: Boolean, onLogo: () -> Unit = {}) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Image(painterResource(R.drawable.ftrade_icon), contentDescription = "F-TRADE logosu",
-            modifier = Modifier.size(60.dp))
+        Image(painterResource(R.drawable.ftrade_icon), contentDescription = "F-TRADE logosu · güncelleme",
+            modifier = Modifier.size(60.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onLogo))
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text("F-TRADE", fontSize = 30.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic,
@@ -1344,6 +1390,80 @@ private fun androidx.compose.foundation.lazy.LazyListScope.marketTab(ui: UiState
                     Text(signed(coin.change) + "%", color = pnlColor(coin.change), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
+        }
+    }
+}
+
+/** Real Binance TR account and bot state (read-only), above the paper portfolio. */
+@Composable
+private fun LiveCard(live: LiveState) {
+    val tint = if (live.loaded && live.running && live.live) Up else Warn
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF06231C).copy(alpha = 0.55f))
+            .border(1.dp, tint.copy(alpha = 0.7f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
+            Spacer(Modifier.width(7.dp))
+            Text("GERÇEK HESAP · BINANCE TR", color = White, fontSize = 11.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+            Text(when {
+                !live.loaded -> if (live.error.isNotEmpty()) "BAĞLANTI YOK" else "…"
+                live.running && live.live -> "BOT ÇALIŞIYOR"
+                else -> "BOT DURDU"
+            }, color = tint, fontSize = 10.sp, fontWeight = FontWeight.Black)
+        }
+        if (live.loaded) {
+            Spacer(Modifier.height(3.dp))
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(fmt2(live.tryBalance) + " TL", color = White, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.width(8.dp))
+                Text(if (live.position.isNotEmpty()) "Pozisyon: " + live.position else "Açık pozisyon yok · bugün ${live.tradesToday} işlem",
+                    color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text((if (live.lastTick.isNotEmpty()) live.lastTick + " · " else "") + live.status.ifEmpty { "—" },
+                color = Muted, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } else if (live.error.isNotEmpty()) {
+            Text(live.error, color = Muted, fontSize = 9.sp)
+        }
+    }
+}
+
+/** APEX/ARENA-style update card opened from the logo: download inside the card, then install. */
+@Composable
+private fun UpdateDialog(update: UpdateState, installed: String, onDownload: () -> Unit, onClose: () -> Unit) {
+    val blue = Color(0xFF4A8CFF)
+    androidx.compose.ui.window.Dialog(onDismissRequest = { if (!update.downloading) onClose() }) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color(0xFF0B1730))
+                .border(1.5.dp, blue.copy(alpha = 0.8f), RoundedCornerShape(24.dp)).padding(22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Image(painterResource(R.drawable.ftrade_icon), null, modifier = Modifier.size(64.dp))
+            val rel = update.release
+            Text(when {
+                update.checking && rel == null -> "Güncelleme denetleniyor…"
+                update.available -> "Yeni sürüm hazır: v${rel?.version}"
+                rel != null -> "Uygulama güncel"
+                else -> "Güncelleme bilgisi alınamadı"
+            }, color = White, fontSize = 18.sp, fontWeight = FontWeight.Black, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Text("Yüklü sürüm: v$installed", color = Muted, fontSize = 12.sp)
+            if (update.downloading) {
+                Text("İNDİRİLİYOR %${(update.progress * 100).toInt()}", color = blue, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                androidx.compose.material3.LinearProgressIndicator(progress = { update.progress },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)), color = blue, trackColor = Line)
+            }
+            if (update.message.isNotEmpty()) Text(update.message, color = Muted, fontSize = 11.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            if (update.available) androidx.compose.material3.OutlinedButton(
+                onClick = { if (!update.downloading) onDownload() }, enabled = !update.downloading,
+                border = androidx.compose.foundation.BorderStroke(1.5.dp, blue), shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) { Text(if (update.file?.exists() == true) "KUR" else "İNDİR VE KUR", color = blue, fontWeight = FontWeight.Black) }
+            androidx.compose.material3.OutlinedButton(
+                onClick = onClose, enabled = !update.downloading,
+                border = androidx.compose.foundation.BorderStroke(1.5.dp, Muted.copy(alpha = 0.6f)), shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) { Text(if (update.available) "ŞİMDİ DEĞİL" else "KAPAT", color = Muted, fontWeight = FontWeight.Black) }
         }
     }
 }
