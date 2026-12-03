@@ -144,9 +144,12 @@ async def market_buy(symbol: str, spend_try: Decimal):
                            "quoteOrderQty": format(spend, "f")}, signed=True)
 
 
+# Binance TR MAIN-market pairs trade on Binance's shared order book, so Binance's public
+# candle mirrors carry the same prices when api.binance.me rate-limits or bans an IP (HTTP 418).
 KLINE_URLS = [
     (MARKET_DATA_URL + "/api/v3/klines", False),
-    (MARKET_DATA_URL + "/api/v1/klines", False),
+    ("https://data-api.binance.vision/api/v3/klines", False),
+    ("https://api.binance.com/api/v3/klines", False),
     (BASE_URL + "/open/v1/market/klines", True),
 ]
 
@@ -188,6 +191,7 @@ async def klines(symbol: str, interval: str = "15m", limit: int = 120):
         if data:
             rows = data
             break
+        errors.append(f"{url}:empty")
     if rows is None:
         raise HTTPException(status_code=502, detail="Binance TR mum verisi alınamadı: " + "; ".join(errors)[:300])
     return [_kline_row(r) for r in rows]

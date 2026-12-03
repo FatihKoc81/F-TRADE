@@ -28,7 +28,7 @@ def test_kline_sources_fallback_order():
     from app.binance_tr import kline_sources
     srcs = list(kline_sources("BTC_TRY", "15m", 100))
     assert srcs[0][1]["symbol"] == "BTCTRY" and srcs[-1][1]["symbol"] == "BTC_TRY"
-    assert "/api/v3/klines" in srcs[0][0]
+    assert "/api/v3/klines" in srcs[0][0] and any("binance.vision" in u for u, _ in srcs)
 
 
 def test_kline_row_dict_and_list():
