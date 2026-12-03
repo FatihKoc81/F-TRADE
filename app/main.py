@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import re
 import time
+from decimal import Decimal
 import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
@@ -178,7 +179,7 @@ async def trader_reconcile_order(intent_id: str):
                 "message": "Borsa emri hâlâ belirsiz; tekrar emir gönderilmedi."}
     order_id = str(exchange.get("orderId") or intent.get("exchange_order_id") or "")
     fills = []
-    if order_id and int(exchange.get("executedQty", 0) or 0) > 0:
+    if order_id and Decimal(str(exchange.get("executedQty", "0") or "0")) > 0:
         trade_payload = await binance_tr_order_trades(intent["symbol"], order_id)
         fills = trade_payload.get("list", []) if isinstance(trade_payload, dict) else trade_payload
     executed = str(exchange.get("executedQty", "0"))
