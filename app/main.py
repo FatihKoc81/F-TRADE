@@ -8,12 +8,13 @@ import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from app.paper import auto_loop, engine, SYMBOLS, INTERVAL, top_volume_symbols
-from app import brain, try_risk
+from app import brain, try_risk, try_store
 from app.binance_tr import account as binance_tr_account, configured as binance_tr_configured, preflight as binance_tr_preflight, budget_try as binance_tr_budget, symbols as binance_tr_symbols, live_enabled as binance_tr_live_enabled, klines as binance_tr_klines
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try_store.initialize()
     # Respect the persisted user start/stop choice across server restarts.
     task = asyncio.create_task(auto_loop())
     yield
@@ -97,11 +98,10 @@ async def trader_config():
             "max_order_try": "90.00", "reserve_try": "10.00",
             "max_open_positions": 1, "live_trading_enabled": binance_tr_live_enabled(),
             "automatic_execution": False, "risk_engine_ready": True,
-            "durable_state_ready": False, "order_reconciliation_ready": False,
-            "oco_monitoring_ready": False,
+            "durable_state_ready": True, "state_backend": "local_sqlite",
+            "order_reconciliation_ready": False, "oco_monitoring_ready": False,
             "execution_blockers": [
-                "Render kalıcı veritabanı bağlı değil; pozisyon ve günlük zarar kaydı güvenle saklanamıyor.",
-                "Emir gönderiminden sonra fill/komisyon mutabakatı ve tekrar başlatma kurtarması tamamlanmadı.",
+                "Borsa emir sonucu, gerçekleşen miktar ve komisyon mutabakatı tamamlanmadı.",
                 "OCO çıkış emri izleme ve stop-limit gerçekleşmeme yönetimi tamamlanmadı."
             ],
             "reason": "Risk planı hazır; otomatik gerçek emirler kalıcı kayıt ve emir mutabakatı tamamlanana kadar kilitli."}
@@ -111,23 +111,26 @@ async def trader_config():
 @app.get("/trader/readiness")
 async def trader_readiness():
     """Explicit fail-closed readiness report; this endpoint never submits orders."""
+    state = try_store.initialize()
+    risk = try_store.snapshot()
     return {
         "ready_for_live_automation": False,
         "live_order_submission_available": False,
         "live_trading_enabled": binance_tr_live_enabled(),
-        "durable_state_ready": False,
+        "durable_state_ready": bool(state.get("ok")),
+        "state_backend": state.get("backend"),
+        "state_path": state.get("path"),
         "order_reconciliation_ready": False,
         "oco_monitoring_ready": False,
+        "daily_risk_state": risk,
         "budget_try": str(binance_tr_budget()),
         "max_order_try": "90.00",
         "reserve_try": "10.00",
         "blockers": [
-            "Kalıcı veritabanı/pozisyon defteri bağlı değil.",
             "Borsa emir sonucu, gerçekleşen miktar ve komisyon mutabakatı tamamlanmadı.",
-            "OCO emirlerinin durum takibi ve stop-limit kaçırma yönetimi tamamlanmadı.",
-            "Günlük zarar ve işlem sayısı sınırları kalıcı kayıtla doğrulanamıyor."
+            "OCO emirlerinin durum takibi ve stop-limit kaçırma yönetimi tamamlanmadı."
         ],
-        "message": "Canlı otomatik işlem kilitli; bu rapor salt okunurdur."
+        "message": "Yerel SQLite risk defteri hazır; canlı emirler mutabakat ve OCO takibi tamamlanana kadar kilitli."
     }
 
 @app.get("/trader/preflight")
@@ -142,7 +145,8 @@ async def trader_dry_run():
     scan = await trader_scan()
     wallet = await binance_tr_account()
     free_try = next((x["free"] for x in wallet["balances"] if x["asset"] == "TRY"), "0")
-    plan = try_risk.make_plan(scan.get("items", []), free_try, binance_tr_budget())
+    risk_state = try_store.snapshot()
+    plan = try_risk.make_plan(scan.get("items", []), free_try, binance_tr_budget(), risk_state=risk_state)
     return {
         **plan,
         "account_can_trade": wallet.get("can_trade", False),
