@@ -91,7 +91,8 @@ private suspend fun refreshLive(live: LiveState) {
         val lg = st.optJSONArray("log")
         live.log = if (lg == null) emptyList() else (lg.length() - 1 downTo maxOf(0, lg.length() - 6)).map { i ->
             val e = lg.getJSONObject(i); val t = e.optString("t")
-            (if (t.length >= 16) t.substring(11, 16) + "  " else "") + liveEvent(e.optString("event")) + " · " + e.optString("detail").take(110)
+            val hm = runCatching { val h = t.substring(11, 13).toInt(); "%02d:%s".format((h + 3) % 24, t.substring(14, 16)) }.getOrDefault("")
+            hm + "|" + e.optString("event") + "|" + e.optString("detail").ifEmpty { e.optString("symbol") }
         }
         val pos = st.optJSONObject("position")
         live.position = if (pos == null) "" else pos.optString("symbol") + " · " + pos.optString("quantity")
@@ -630,7 +631,7 @@ private fun Header(online: Boolean, onLogo: () -> Unit = {}) {
             Text("F-TRADE", fontSize = 30.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic,
                 letterSpacing = 0.5.sp, maxLines = 1,
                 style = TextStyle(brush = Brush.linearGradient(listOf(Color(0xFF2E9BFF), Color(0xFFE8EEF5), Color(0xFFB8C4D2), Color(0xFFF4F7FA)))))
-            Text("DIGITAL ASSET / PAPER TERMINAL", color = White.copy(alpha = 0.85f), fontSize = 9.sp, letterSpacing = 0.3.sp,
+            Text("DIGITAL ASSET / LIVE TERMINAL", color = White.copy(alpha = 0.85f), fontSize = 9.sp, letterSpacing = 0.3.sp,
                 maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
         }
         val tint = if (online) Up else Warn
@@ -1402,40 +1403,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.marketTab(ui: UiState
     }
 }
 
-/** Real Binance TR account and bot state (read-only), above the paper portfolio. */
-@Composable
-private fun LiveCard(live: LiveState) {
-    val tint = if (live.loaded && live.running && live.live) Up else Warn
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF06231C).copy(alpha = 0.55f))
-            .border(1.dp, tint.copy(alpha = 0.7f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 8.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
-            Spacer(Modifier.width(7.dp))
-            Text("GERÇEK HESAP · BINANCE TR", color = White, fontSize = 11.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
-            Text(when {
-                !live.loaded -> if (live.error.isNotEmpty()) "BAĞLANTI YOK" else "…"
-                live.running && live.live -> "BOT ÇALIŞIYOR"
-                else -> "BOT DURDU"
-            }, color = tint, fontSize = 10.sp, fontWeight = FontWeight.Black)
-        }
-        if (live.loaded) {
-            Spacer(Modifier.height(3.dp))
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(fmt2(live.tryBalance) + " TL", color = White, fontSize = 18.sp, fontWeight = FontWeight.Black)
-                Spacer(Modifier.width(8.dp))
-                Text(if (live.position.isNotEmpty()) "Pozisyon: " + live.position else "Açık pozisyon yok · bugün ${live.tradesToday} işlem",
-                    color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Text((if (live.lastTick.isNotEmpty()) live.lastTick + " · " else "") + live.status.ifEmpty { "—" },
-                color = Muted, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        } else if (live.error.isNotEmpty()) {
-            Text(live.error, color = Muted, fontSize = 9.sp)
-        }
-    }
-}
-
 /** APEX/ARENA-style update card opened from the logo: download inside the card, then install. */
 @Composable
 private fun UpdateDialog(update: UpdateState, installed: String, onDownload: () -> Unit, onClose: () -> Unit) {
@@ -1477,40 +1444,138 @@ private fun UpdateDialog(update: UpdateState, installed: String, onDownload: () 
 }
 
 private fun liveEvent(e: String) = when (e) {
-    "error" -> "hata"; "buy" -> "alım emri"; "bought" -> "ALINDI"; "buy_unconfirmed" -> "alım doğrulanamadı"
-    "oco_placed" -> "OCO kuruldu"; "position_closed" -> "SATILDI"; "stop_already_hit_sell" -> "stop satışı"
-    "account_cannot_trade" -> "hesap işlem kapalı"; else -> e
+    "error" -> "Uyarı"; "buy" -> "Alım emri"; "bought" -> "Alındı"; "buy_unconfirmed" -> "Alım doğrulanamadı"
+    "oco_placed" -> "Kâr al / zarar kes kuruldu"; "position_closed" -> "Satıldı"; "stop_already_hit_sell" -> "Stop satışı"
+    "account_cannot_trade" -> "Hesap işleme kapalı"; else -> e
+}
+
+/** Plain-Turkish one-liner for a raw bot log detail (no URLs on screen). */
+private fun liveDetail(event: String, d: String): String {
+    if (event == "error" && d.contains("mum verisi")) {
+        val m = Regex("""ban until (\d{10})""").find(d) ?: Regex("""(\d{2}:\d{2}) UTC'ye kadar""").find(d)
+        val until = m?.groupValues?.get(1)?.let { v ->
+            if (v.length == 10) SimpleDateFormat("HH:mm", Locale("tr", "TR")).apply { timeZone = java.util.TimeZone.getTimeZone("Europe/Istanbul") }.format(Date(v.toLong() * 1000))
+            else runCatching { "%02d:%s".format((v.substring(0, 2).toInt() + 3) % 24, v.substring(3, 5)) }.getOrNull()
+        }
+        return "Binance fiyat verisini geçici kesti" + (until?.let { " · $it'e kadar" } ?: "") + ". Bot bekledi, para güvende."
+    }
+    return d.take(90)
+}
+
+private fun liveReason(r: String) = when {
+    r.contains("risk_off") -> "Piyasa düşüşte (BTC zayıf) · alım yapılmıyor"
+    r.contains("mum taraması") -> "Sinyal bekleniyor · her 15 dakikada tarama"
+    r.contains("BUY sinyali yok") -> "Uygun alım fırsatı yok · bekleniyor"
+    r.isBlank() -> "—"
+    else -> r
+}
+
+private val TrMoney = NumberFormat.getNumberInstance(Locale("tr", "TR")).apply { minimumFractionDigits = 2; maximumFractionDigits = 2 }
+
+@Composable
+private fun StatChip(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
+    Column(modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFF0A1A30)).border(1.dp, Line, RoundedCornerShape(14.dp))
+        .padding(horizontal = 10.dp, vertical = 9.dp)) {
+        Text(label, color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Spacer(Modifier.height(3.dp))
+        Text(value, color = color, fontSize = 15.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 /** Home page: the real Binance TR account only (the paper engine lives under PİYASA). */
 @Composable
 private fun LivePage(live: LiveState, modifier: Modifier = Modifier) {
+    val ok = live.loaded && live.running && live.live
+    val tint = if (ok) Up else Warn
     LazyColumn(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
-        item { SectionTitle("PORTFÖY  ·  GERÇEK HESAP", R.drawable.ic_nav_portfolio) }
-        item { LiveCard(live) }
         item {
-            GlowCard(Modifier.fillMaxWidth(), padding = 12.dp) {
-                Text("VARLIKLAR", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
-                if (live.balances.isEmpty()) Text(if (live.loaded) "Bakiye yok" else "Yükleniyor…", color = Muted, fontSize = 11.sp)
-                live.balances.forEach { (a, v) ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                        Text(a, color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        Text(if (a == "TRY") fmt2(v) + " TL" else v.toString(), color = White, fontSize = 13.sp)
+            Column(
+                Modifier.fillMaxWidth().shadow(14.dp, RoundedCornerShape(22.dp), ambientColor = tint, spotColor = tint)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xFF0E3A66), Color(0xFF07182E), Color(0xFF041F1A))))
+                    .border(1.dp, Brush.linearGradient(listOf(Neon.copy(alpha = 0.9f), Line, tint.copy(alpha = 0.7f))), RoundedCornerShape(22.dp))
+                    .padding(18.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("BINANCE TR  ·  GERÇEK HESAP", color = White.copy(alpha = 0.8f), fontSize = 10.sp,
+                        fontWeight = FontWeight.Black, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+                    Row(Modifier.clip(RoundedCornerShape(50)).background(tint.copy(alpha = 0.16f))
+                        .border(1.dp, tint.copy(alpha = 0.7f), RoundedCornerShape(50)).padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(tint))
+                        Spacer(Modifier.width(5.dp))
+                        Text(when { !live.loaded -> if (live.error.isNotEmpty()) "BAĞLANTI YOK" else "BAĞLANIYOR"; ok -> "BOT AKTİF"; else -> "BOT DURDU" },
+                            color = tint, fontSize = 10.sp, fontWeight = FontWeight.Black)
                     }
                 }
-                if (live.budget.isNotEmpty()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("Bot bütçesi: ${live.budget} TL · 10 TL yedek · en fazla 1 pozisyon · günlük zarar sınırı 3 TL", color = Muted, fontSize = 10.sp)
+                Spacer(Modifier.height(10.dp))
+                Text("Toplam bakiye", color = Muted, fontSize = 11.sp)
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(if (live.loaded) TrMoney.format(live.tryBalance) else "—", color = White, fontSize = 40.sp,
+                        fontWeight = FontWeight.Black, lineHeight = 44.sp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("₺", color = NeonSoft, fontSize = 24.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(bottom = 5.dp))
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.25f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(R.drawable.ic_nav_pulse), null, tint = tint, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (live.loaded) liveReason(live.status) else live.error.ifEmpty { "Sunucuya bağlanılıyor…" },
+                        color = White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
                 }
             }
         }
         item {
-            GlowCard(Modifier.fillMaxWidth(), padding = 12.dp) {
-                Text("BOT KAYDI", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
-                if (live.log.isEmpty()) Text("Kayıt yok", color = Muted, fontSize = 11.sp)
-                live.log.forEach { Text(it, color = White.copy(alpha = 0.85f), fontSize = 10.sp, lineHeight = 13.sp, modifier = Modifier.padding(vertical = 2.dp)) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatChip("POZİSYON", if (live.position.isEmpty()) "Yok" else live.position.substringBefore(" "),
+                    if (live.position.isEmpty()) White else Up, Modifier.weight(1f))
+                StatChip("BUGÜN İŞLEM", "${live.tradesToday} / 3", White, Modifier.weight(1f))
+                StatChip("SON TARAMA", live.lastTick.removeSuffix(" UTC").let { t ->
+                    runCatching { val (h, m) = t.split(":").map { it.toInt() }; "%02d:%02d".format((h + 3) % 24, m) }.getOrDefault("—") },
+                    NeonSoft, Modifier.weight(1f))
+            }
+        }
+        item {
+            GlowCard(Modifier.fillMaxWidth(), padding = 14.dp) {
+                Text("RİSK KURALLARI", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Black, letterSpacing = 0.8.sp)
+                Spacer(Modifier.height(8.dp))
+                listOf("Bütçe" to "${live.budget.ifEmpty { "100" }} ₺", "Tek alım en fazla" to "90 ₺", "Yedek" to "10 ₺",
+                    "Günlük zarar sınırı" to "3 ₺", "Aynı anda" to "1 coin").forEach { (k, v) ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                        Text(k, color = White.copy(alpha = 0.8f), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Text(v, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                val dust = live.balances.filter { it.first != "TRY" }
+                if (dust.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Küçük bakiye: " + dust.joinToString("  ·  ") { (a, v) -> "$a ${java.math.BigDecimal(v).stripTrailingZeros().toPlainString()}" },
+                        color = Muted, fontSize = 10.sp)
+                }
+            }
+        }
+        item {
+            GlowCard(Modifier.fillMaxWidth(), padding = 14.dp) {
+                Text("SON OLAYLAR", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Black, letterSpacing = 0.8.sp)
+                Spacer(Modifier.height(6.dp))
+                if (live.log.isEmpty()) Text("Henüz olay yok", color = Muted, fontSize = 11.sp)
+                live.log.forEach { line ->
+                    val parts = line.split("|", limit = 3)
+                    val (time, ev, det) = if (parts.size == 3) Triple(parts[0], parts[1], parts[2]) else Triple("", "", line)
+                    val c = when (ev) { "error" -> Warn; "bought", "buy" -> Up; "position_closed" -> NeonSoft; else -> White }
+                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                        Box(Modifier.padding(top = 4.dp).size(8.dp).clip(CircleShape).background(c))
+                        Spacer(Modifier.width(9.dp))
+                        Column(Modifier.weight(1f)) {
+                            Row {
+                                Text(liveEvent(ev), color = c, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                Text(time, color = Muted, fontSize = 11.sp)
+                            }
+                            Text(liveDetail(ev, det), color = White.copy(alpha = 0.75f), fontSize = 11.sp, lineHeight = 14.sp)
+                        }
+                    }
+                }
             }
         }
     }
