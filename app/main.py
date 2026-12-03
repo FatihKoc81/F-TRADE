@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from app.paper import auto_loop, engine, SYMBOLS, INTERVAL, top_volume_symbols
 from app import brain, try_risk, try_store
-from app.binance_tr import account as binance_tr_account, configured as binance_tr_configured, preflight as binance_tr_preflight, budget_try as binance_tr_budget, symbols as binance_tr_symbols, live_enabled as binance_tr_live_enabled, klines as binance_tr_klines
+from app.binance_tr import account as binance_tr_account, configured as binance_tr_configured, preflight as binance_tr_preflight, budget_try as binance_tr_budget, symbols as binance_tr_symbols, live_enabled as binance_tr_live_enabled, klines as binance_tr_klines, order_detail_by_client_id as binance_tr_order_detail_by_client_id, order_trades as binance_tr_order_trades
 
 
 @asynccontextmanager
@@ -155,6 +155,52 @@ async def trader_dry_run():
         "live_trading_enabled": binance_tr_live_enabled(),
         "automatic_execution": False,
     }
+
+@app.get("/trader/orders/{intent_id}/reconcile")
+async def trader_reconcile_order(intent_id: str):
+    """Read-only exchange reconciliation by the persisted Binance TR clientId."""
+    from app import try_orders
+    intent = try_orders.get_intent(intent_id)
+    if not intent:
+        raise HTTPException(status_code=404, detail="Emir kaydı bulunamadı")
+    if intent["status"] not in {"SUBMITTING", "UNKNOWN", "ACKNOWLEDGED", "PARTIAL", "FILLED", "EXIT_PENDING"}:
+        raise HTTPException(status_code=409, detail="Bu emir durumu mutabakata uygun değil")
+    try:
+        exchange = await binance_tr_order_detail_by_client_id(intent["client_order_id"])
+    except HTTPException as exc:
+        # A failed/ambiguous query must never trigger a replacement order.
+        raise HTTPException(status_code=502, detail="Borsa emri doğrulanamadı; yeni emir GÖNDERİLMEDİ") from exc
+    status_code = int(exchange.get("status", -2))
+    mapping = {0: "ACKNOWLEDGED", 1: "PARTIAL", 2: "FILLED", 3: "CANCELED", 5: "REJECTED", 6: "CANCELED"}
+    new_status = mapping.get(status_code)
+    if not new_status:
+        return {"reconciled": False, "intent": intent, "exchange": exchange,
+                "message": "Borsa emri hâlâ belirsiz; tekrar emir gönderilmedi."}
+    order_id = str(exchange.get("orderId") or intent.get("exchange_order_id") or "")
+    fills = []
+    if order_id and int(exchange.get("executedQty", 0) or 0) > 0:
+        trade_payload = await binance_tr_order_trades(intent["symbol"], order_id)
+        fills = trade_payload.get("list", []) if isinstance(trade_payload, dict) else trade_payload
+    executed = str(exchange.get("executedQty", "0"))
+    quote = str(exchange.get("executedQuoteQty", "0"))
+    import json as _json
+    commissions = [{"commission": x.get("commission"), "asset": x.get("commissionAsset"),
+                    "trade_id": x.get("tradeId")} for x in fills]
+    current = try_orders.get_intent(intent_id)
+    if current["status"] != new_status:
+        try:
+            current = try_orders.transition(
+                intent_id, new_status, exchange_order_id=order_id or None,
+                executed_qty=executed, quote_qty=quote,
+                exchange_status=str(status_code), commission_json=_json.dumps(commissions),
+                error=None)
+        except ValueError:
+            return {"reconciled": False, "intent": current, "exchange": exchange,
+                    "fills": fills, "message": "Durum geçişi güvenli değil; kayıt kilitli bırakıldı."}
+    return {"reconciled": True, "intent": current, "exchange": exchange,
+            "fills": fills, "commission_details": commissions,
+            "message": "Borsa emir durumu ve gerçekleşen işlemler okundu; yeni emir gönderilmedi."}
+
 
 @app.get("/trader/scan")
 async def trader_scan():
