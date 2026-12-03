@@ -117,3 +117,10 @@ def test_close_books_pnl(fake):
     assert try_store.open_position_row() is None
     snap = try_store.snapshot()
     assert snap["trades_today"] == 1
+
+
+def test_sub_lot_dust_is_ignored(fake):
+    fake.price = Decimal("30000")
+    fake.bal["ABC"] = [Decimal("0.004"), Decimal("0")]   # 120 TL but below the 0.01 lot step
+    res = asyncio.run(at.tick(scan_with("WAIT")))
+    assert res["action"] == "wait"

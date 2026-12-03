@@ -128,8 +128,12 @@ async def tick(scan_fn):
         total = free + locked
         if total <= 0:
             continue
+        lot = _filters(meta).get("LOT_SIZE", {})
+        tradable = _floor(total, _d(lot.get("stepSize")))
+        if tradable <= 0 or tradable < _d(lot.get("minQty")):
+            continue            # below the lot size: dust that can never be sold
         price = await _price(meta["symbol"])
-        if total * price >= DUST_TRY:
+        if tradable * price >= DUST_TRY:
             held.append((asset, meta, free, locked, price))
 
     if pos and not any(meta["symbol"] == pos["symbol"] for _, meta, *_ in held):
