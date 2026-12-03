@@ -1,0 +1,115 @@
+import asyncio
+from decimal import Decimal
+
+import pytest
+
+from app import auto_trader as at
+from app import binance_tr as ex
+from app import try_store
+
+META = {"symbol": "ABC_TRY", "baseAsset": "ABC", "quoteAsset": "TRY", "spotTradingEnable": True,
+        "ocoEnable": True, "filters": [{"filterType": "LOT_SIZE", "stepSize": "0.01", "minQty": "0.01"},
+                                       {"filterType": "NOTIONAL", "minNotional": "10"}]}
+
+
+class Fake:
+    def __init__(self, try_free="100", abc_free="0", abc_locked="0", price="10"):
+        self.bal = {"TRY": [Decimal(try_free), Decimal(0)], "ABC": [Decimal(abc_free), Decimal(abc_locked)]}
+        self.price = Decimal(price)
+        self.calls = []
+
+    async def symbols(self):
+        return [META]
+
+    async def account(self):
+        return {"can_trade": True, "balances": [{"asset": a, "free": str(f), "locked": str(l)}
+                                                for a, (f, l) in self.bal.items()]}
+
+    async def klines(self, symbol, interval="15m", limit=120):
+        return [{"close": str(self.price)}]
+
+    async def market_buy(self, symbol, spend):
+        self.calls.append(("buy", symbol, Decimal(spend)))
+        self.bal["TRY"][0] -= Decimal(spend)
+        self.bal["ABC"][0] += (Decimal(spend) / self.price) * Decimal("0.999")
+        return {"orderId": 7}
+
+    async def market_sell(self, symbol, qty):
+        self.calls.append(("sell", symbol, Decimal(qty)))
+        return {"orderId": 8}
+
+    async def oco_sell(self, symbol, qty, tp, stop, sl):
+        self.calls.append(("oco", symbol, Decimal(qty), Decimal(tp), Decimal(stop), Decimal(sl)))
+        self.bal["ABC"][1] += Decimal(qty)
+        self.bal["ABC"][0] -= Decimal(qty)
+        return {"orderListId": 9}
+
+
+@pytest.fixture
+def fake(monkeypatch, tmp_path):
+    monkeypatch.setenv("FTRADE_TR_DB_PATH", str(tmp_path / "t.sqlite3"))
+    f = Fake()
+    for name in ("symbols", "account", "klines", "market_buy", "market_sell", "oco_sell"):
+        monkeypatch.setattr(ex, name, getattr(f, name))
+
+    async def no_sleep(_):
+        return None
+    monkeypatch.setattr(at.asyncio, "sleep", no_sleep)
+    return f
+
+
+def scan_with(signal="BUY"):
+    async def scan():
+        return {"market_regime": "risk_on", "items": [{
+            "symbol": "ABC_TRY", "signal": signal, "score": 2.0, "threshold": 1.0,
+            "price_try": "10", "atr_try": "0.1", "min_notional_try": "10"}]}
+    return scan
+
+
+def test_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("BINANCE_TR_AUTO", raising=False)
+    monkeypatch.setenv("BINANCE_TR_LIVE_TRADING", "true")
+    assert at.enabled() is False
+    monkeypatch.setenv("BINANCE_TR_AUTO", "true")
+    monkeypatch.setenv("BINANCE_TR_LIVE_TRADING", "false")
+    assert at.enabled() is False
+
+
+def test_flat_buy_then_oco_protected(fake):
+    res = asyncio.run(at.tick(scan_with()))
+    assert res["action"] == "bought"
+    buy = [c for c in fake.calls if c[0] == "buy"][0]
+    assert Decimal("10") < buy[2] <= Decimal("90")
+    oco = [c for c in fake.calls if c[0] == "oco"][0]
+    _, _, qty, tp, stop, sl = oco
+    assert sl < stop < Decimal("10") < tp
+    assert try_store.open_position_row()["symbol"] == "ABC_TRY"
+    # next tick: coin is locked in the OCO -> just hold, no new buy
+    res2 = asyncio.run(at.tick(scan_with()))
+    assert res2["action"] == "hold"
+    assert len([c for c in fake.calls if c[0] == "buy"]) == 1
+
+
+def test_no_signal_no_order(fake):
+    res = asyncio.run(at.tick(scan_with("WAIT")))
+    assert res["action"] == "wait"
+    assert fake.calls == []
+
+
+def test_unprotected_holding_gets_oco(fake):
+    fake.bal["ABC"] = [Decimal("5"), Decimal("0")]
+    res = asyncio.run(at.tick(scan_with()))
+    assert res["action"] == "protect"
+    assert [c[0] for c in fake.calls] == ["oco"]
+
+
+def test_close_books_pnl(fake):
+    asyncio.run(at.tick(scan_with()))
+    # OCO stop filled: coin gone, TRY back with a loss
+    fake.bal["ABC"] = [Decimal("0"), Decimal("0")]
+    fake.bal["TRY"][0] += Decimal("30")
+    res = asyncio.run(at.tick(scan_with("WAIT")))
+    assert res["action"] == "wait"
+    assert try_store.open_position_row() is None
+    snap = try_store.snapshot()
+    assert snap["trades_today"] == 1

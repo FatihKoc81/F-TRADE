@@ -1,0 +1,237 @@
+"""Binance TR automatic Spot trader (owner decision 2026-12-03: real money, 100 TL account).
+
+Hard limits (all fail closed):
+- runs only when BINANCE_TR_LIVE_TRADING=true AND BINANCE_TR_AUTO=true;
+- TRY pairs only, total budget <= 100 TL, 10 TL reserve, one open position, <= 3 entries a day,
+  stop for the day after 3 TL realised loss (try_risk / try_store);
+- every entry is protected on the exchange by an OCO (take profit + stop-limit), so a restart or a
+  Render spin-down never leaves a position unprotected for long; a held coin without an OCO is
+  protected (or sold if already below its stop) on the next tick;
+- fills are read from balance deltas (exchange truth), never assumed;
+- no withdrawals, transfers or non-TRY pairs.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+import uuid
+from collections import deque
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_DOWN
+
+import httpx
+
+from app import binance_tr as ex
+from app import try_risk, try_store
+
+TICK_SECONDS = int(os.getenv("BINANCE_TR_AUTO_TICK", "60") or 60)
+STOP_LIMIT_GAP = Decimal("0.006")      # stop-limit 0.6 % under the stop trigger so it fills
+DUST_TRY = Decimal("10")               # below this a coin balance is dust, not a position
+
+LOG: deque = deque(maxlen=60)
+STATE = {"running": False, "last_tick": None, "last_error": None, "ticks": 0}
+
+
+def enabled() -> bool:
+    return ex.live_enabled() and os.getenv("BINANCE_TR_AUTO", "false").strip().lower() == "true"
+
+
+def _log(event: str, **data):
+    LOG.append({"t": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": event, **data})
+
+
+def _d(v, default="0") -> Decimal:
+    try:
+        r = Decimal(str(v))
+        return r if r.is_finite() else Decimal(default)
+    except Exception:
+        return Decimal(default)
+
+
+def _filters(meta):
+    return {f.get("filterType"): f for f in meta.get("filters", [])}
+
+
+def _floor(value: Decimal, step: Decimal) -> Decimal:
+    if step <= 0:
+        return value
+    return (value / step).to_integral_value(rounding=ROUND_DOWN) * step
+
+
+def _balances(wallet):
+    out = {}
+    for b in wallet.get("balances", []):
+        out[b["asset"]] = (_d(b.get("free")), _d(b.get("locked")))
+    return out
+
+
+async def _price(symbol: str) -> Decimal:
+    rows = await ex.klines(symbol, "1m", 30)
+    return _d(rows[-1]["close"]) if rows else Decimal("0")
+
+
+def oco_prices(entry: Decimal, stop: Decimal, target: Decimal):
+    """Validated exit prices: stop-limit < stop < entry < target."""
+    stop_limit = stop * (Decimal("1") - STOP_LIMIT_GAP)
+    if not (Decimal("0") < stop_limit < stop < entry < target):
+        raise ValueError("OCO fiyat sırası geçersiz")
+    return target, stop, stop_limit
+
+
+def fallback_exit(entry: Decimal, atr: Decimal | None):
+    """Exit levels for a coin the bot holds without a plan (e.g. after a restart)."""
+    dist = atr * try_risk.STOP_ATR_MULTIPLIER if atr and atr > 0 else entry * Decimal("0.025")
+    dist = max(dist, entry * Decimal("0.012"))
+    return entry - dist, entry + dist * try_risk.TAKE_PROFIT_R_MULTIPLIER
+
+
+async def protect(symbol: str, meta: dict, qty: Decimal, entry: Decimal, stop: Decimal, target: Decimal):
+    """Put an OCO on a held balance; if the market is already under the stop, sell at market."""
+    price = await _price(symbol)
+    if price and price <= stop:
+        _log("stop_already_hit_sell", symbol=symbol, price=str(price), stop=str(stop))
+        return {"sold": await ex.market_sell(symbol, qty)}
+    tp, st, sl = oco_prices(entry if entry > stop else price, stop, target)
+    if price and tp <= price:   # target already passed: trail it up a little so OCO is valid
+        tp = price * Decimal("1.004")
+    res = await ex.oco_sell(symbol, qty, tp, st, sl)
+    _log("oco_placed", symbol=symbol, qty=str(qty), tp=str(tp), stop=str(st), stop_limit=str(sl))
+    return {"oco": res}
+
+
+async def tick(scan_fn):
+    """One decision step. scan_fn() -> the /trader/scan payload."""
+    symbols = await ex.symbols()
+    by_symbol = {m.get("symbol"): m for m in symbols if m.get("quoteAsset") == "TRY"}
+    by_base = {m.get("baseAsset"): m for m in by_symbol.values()}
+    wallet = await ex.account()
+    if not wallet.get("can_trade"):
+        _log("account_cannot_trade")
+        return {"action": "none", "reason": "can_trade false"}
+    bal = _balances(wallet)
+    pos = try_store.open_position_row()
+
+    # 1) existing coin holdings -> keep them protected
+    held = []
+    for asset, (free, locked) in bal.items():
+        meta = by_base.get(asset)
+        if asset == "TRY" or not meta:
+            continue
+        total = free + locked
+        if total <= 0:
+            continue
+        price = await _price(meta["symbol"])
+        if total * price >= DUST_TRY:
+            held.append((asset, meta, free, locked, price))
+
+    if pos and not any(meta["symbol"] == pos["symbol"] for _, meta, *_ in held):
+        # the OCO (or a stop sell) closed it: book the realised P/L from the TRY balance
+        try_after = sum(bal.get("TRY", (Decimal(0), Decimal(0))))
+        pnl = try_after - _d(pos.get("try_before"))
+        try_store.record_closed_trade(pos["position_id"], str(pnl))
+        try_store.close_position(pos["position_id"])
+        _log("position_closed", symbol=pos["symbol"], pnl_try=str(pnl.quantize(Decimal("0.01"))))
+        pos = None
+
+    for asset, meta, free, locked, price in held:
+        if locked > 0:
+            continue            # OCO already working on the exchange
+        lot = _filters(meta).get("LOT_SIZE", {})
+        qty = _floor(free, _d(lot.get("stepSize")))
+        if qty <= 0 or qty * price < DUST_TRY:
+            continue
+        if pos and pos["symbol"] == meta["symbol"] and pos.get("stop") and pos.get("target"):
+            stop, target, entry = _d(pos["stop"]), _d(pos["target"]), _d(pos.get("entry"))
+        else:
+            stop, target = fallback_exit(price, None)
+            entry = price
+            if not pos:
+                try_store.open_position(uuid.uuid4().hex[:16], meta["symbol"], str(qty), None,
+                                        entry=str(price), stop=str(stop), target=str(target),
+                                        try_before=str(sum(bal.get("TRY", (0, 0))) + qty * price))
+                pos = try_store.open_position_row()
+        await protect(meta["symbol"], meta, qty, entry, stop, target)
+        return {"action": "protect", "symbol": meta["symbol"]}
+
+    if held or pos:
+        return {"action": "hold", "symbol": (pos or {}).get("symbol") or held[0][1]["symbol"]}
+
+    # 2) flat -> look for one new entry
+    free_try = bal.get("TRY", (Decimal(0), Decimal(0)))[0]
+    scan = await scan_fn()
+    items = [x for x in scan.get("items", [])
+             if by_symbol.get(x.get("symbol"), {}).get("ocoEnable", False)]
+    plan = try_risk.make_plan(items, free_try, ex.budget_try(), risk_state=try_store.snapshot())
+    if plan.get("status") != "proposal":
+        return {"action": "wait", "reason": plan.get("reason"), "regime": scan.get("market_regime")}
+    symbol = plan["symbol"]
+    meta = by_symbol[symbol]
+    base = meta["baseAsset"]
+    spend = _d(plan["proposed_order_try"])
+    base_before = sum(bal.get(base, (Decimal(0), Decimal(0))))
+    try_before = sum(bal.get("TRY", (Decimal(0), Decimal(0))))
+    _log("buy", symbol=symbol, spend_try=str(spend), score=plan.get("score"),
+         stop=plan.get("stop_loss_try"), target=plan.get("take_profit_try"))
+    order = await ex.market_buy(symbol, spend)
+    got = Decimal("0")
+    for _ in range(6):                      # wait for the fill to show in the balance
+        await asyncio.sleep(2)
+        after = _balances(await ex.account())
+        got = sum(after.get(base, (Decimal(0), Decimal(0)))) - base_before
+        if got > 0:
+            break
+    if got <= 0:
+        _log("buy_unconfirmed", symbol=symbol, order=str(order)[:200])
+        return {"action": "buy_unconfirmed", "symbol": symbol}
+    entry = spend / got
+    try_store.open_position(uuid.uuid4().hex[:16], symbol, str(got), str((order or {}).get("orderId", "")),
+                            entry=str(entry), stop=plan["stop_loss_try"], target=plan["take_profit_try"],
+                            try_before=str(try_before))
+    _log("bought", symbol=symbol, qty=str(got), entry=str(entry))
+    lot = _filters(meta).get("LOT_SIZE", {})
+    qty = _floor(got, _d(lot.get("stepSize")))
+    await protect(symbol, meta, qty, entry, _d(plan["stop_loss_try"]), _d(plan["take_profit_try"]))
+    return {"action": "bought", "symbol": symbol, "qty": str(got)}
+
+
+async def _keepalive():
+    url = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+    if not url:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            await c.get(url + "/health")
+    except Exception:
+        pass
+
+
+async def loop(scan_fn):
+    """Background task started with the app; idles unless enabled()."""
+    last_ping = 0.0
+    while True:
+        try:
+            if enabled():
+                STATE["running"] = True
+                if time.time() - last_ping > 240:   # Render free tier sleeps after 15 min without traffic
+                    last_ping = time.time()
+                    await _keepalive()
+                res = await tick(scan_fn)
+                STATE["ticks"] += 1
+                STATE["last_tick"] = {"t": datetime.now(timezone.utc).isoformat(timespec="seconds"), **res}
+                STATE["last_error"] = None
+            else:
+                STATE["running"] = False
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            detail = getattr(exc, "detail", None) or str(exc)
+            STATE["last_error"] = str(detail)[:300]
+            _log("error", detail=str(detail)[:300])
+        await asyncio.sleep(TICK_SECONDS)
+
+
+def status():
+    return {"enabled": enabled(), "live_trading_enabled": ex.live_enabled(), **STATE,
+            "risk": try_store.snapshot(), "position": try_store.open_position_row(),
+            "log": list(LOG)[-25:]}

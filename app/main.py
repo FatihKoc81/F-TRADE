@@ -9,7 +9,7 @@ import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from app.paper import auto_loop, engine, SYMBOLS, INTERVAL, top_volume_symbols
-from app import brain, try_risk, try_store
+from app import auto_trader, brain, try_risk, try_store
 from app.binance_tr import account as binance_tr_account, configured as binance_tr_configured, preflight as binance_tr_preflight, budget_try as binance_tr_budget, symbols as binance_tr_symbols, live_enabled as binance_tr_live_enabled, klines as binance_tr_klines, order_detail_by_client_id as binance_tr_order_detail_by_client_id, order_trades as binance_tr_order_trades
 
 
@@ -18,12 +18,14 @@ async def lifespan(app: FastAPI):
     try_store.initialize()
     # Respect the persisted user start/stop choice across server restarts.
     task = asyncio.create_task(auto_loop())
+    live_task = asyncio.create_task(auto_trader.loop(trader_scan))
     yield
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
+    for t in (task, live_task):
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
 
 
 def _binance_tr_market_type(meta):
@@ -59,7 +61,7 @@ app = FastAPI(title="F-TRADE", version="2.0.0",
 @app.get("/health")
 async def health():
     return {"status": "ok", "app": "F-TRADE", "version": app.version, "mode": "paper-plus-binance-tr",
-            "binance_tr_configured": binance_tr_configured(), "live_trading_enabled": binance_tr_live_enabled(), "automatic_execution": False}
+            "binance_tr_configured": binance_tr_configured(), "live_trading_enabled": binance_tr_live_enabled(), "automatic_execution": auto_trader.enabled()}
 
 
 
@@ -133,6 +135,12 @@ async def trader_readiness():
         ],
         "message": "Yerel SQLite risk defteri hazır; canlı emirler mutabakat ve OCO takibi tamamlanana kadar kilitli."
     }
+
+@app.get("/trader/auto/status")
+async def trader_auto_status():
+    """Live auto-trader state, last decisions and risk ledger (no secrets)."""
+    return auto_trader.status()
+
 
 @app.get("/trader/preflight")
 async def trader_preflight():

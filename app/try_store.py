@@ -51,6 +51,10 @@ def initialize() -> dict:
             recorded_at TEXT NOT NULL
         );
         """)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(try_positions)").fetchall()}
+        for col in ("entry", "stop", "target", "try_before"):
+            if col not in cols:
+                conn.execute(f"ALTER TABLE try_positions ADD COLUMN {col} TEXT")
         conn.execute("SELECT 1").fetchone()
     return {"ok": True, "backend": "sqlite", "path": str(db_path())}
 
@@ -113,7 +117,9 @@ def record_closed_trade(trade_id: str, net_pnl_try: str,
 
 
 def open_position(position_id: str, symbol: str, quantity: str,
-                  entry_order_id: str | None = None) -> dict:
+                  entry_order_id: str | None = None, entry: str | None = None,
+                  stop: str | None = None, target: str | None = None,
+                  try_before: str | None = None) -> dict:
     initialize()
     if not all((position_id, symbol, quantity)):
         raise ValueError("position_id, symbol and quantity are required")
@@ -126,9 +132,11 @@ def open_position(position_id: str, symbol: str, quantity: str,
             conn.rollback()
             raise ValueError("An open TRY position is already recorded")
         conn.execute("""
-            INSERT INTO try_positions(position_id,symbol,quantity,entry_order_id,status,opened_at)
-            VALUES(?,?,?,?, 'OPEN', ?)
-        """, (position_id, symbol, quantity, entry_order_id, datetime.now(timezone.utc).isoformat()))
+            INSERT INTO try_positions(position_id,symbol,quantity,entry_order_id,status,opened_at,
+                                      entry,stop,target,try_before)
+            VALUES(?,?,?,?, 'OPEN', ?,?,?,?,?)
+        """, (position_id, symbol, quantity, entry_order_id, datetime.now(timezone.utc).isoformat(),
+              entry, stop, target, try_before))
         conn.commit()
     return snapshot()
 
@@ -141,3 +149,10 @@ def close_position(position_id: str) -> bool:
             (datetime.now(timezone.utc).isoformat(), position_id),
         )
         return cur.rowcount == 1
+
+
+def open_position_row() -> dict | None:
+    initialize()
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM try_positions WHERE status='OPEN' ORDER BY opened_at LIMIT 1").fetchone()
+        return dict(row) if row else None
