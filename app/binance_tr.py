@@ -215,6 +215,83 @@ async def public_get(urls, params=None, timeout=15):
     raise RuntimeError("; ".join(errors))
 
 
+# Last good candles per (symbol, interval). During a Binance IP ban (Render's shared IP gets banned
+# by other tenants' traffic) the cached history is extended with www.binance.tr agg-trades, which
+# carry the same MAIN-market prices and are not on the banned hosts.
+_KCACHE: dict = {}
+_IV_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}
+
+
+def bars_from_trades(trades, interval_ms: int, start_ms: int):
+    """Aggregate agg-trades ({p,q,T}) into kline rows (dicts) starting at bucket start_ms."""
+    out = {}
+    for t in trades:
+        ts = int(t.get("T", 0))
+        if ts < start_ms:
+            continue
+        b = ts - (ts % interval_ms)
+        p, q = Decimal(str(t.get("p"))), Decimal(str(t.get("q", 0)))
+        r = out.get(b)
+        if r is None:
+            out[b] = {"open_time": b, "open": p, "high": p, "low": p, "close": p, "volume": q,
+                      "close_time": b + interval_ms - 1}
+        else:
+            r["high"] = max(r["high"], p); r["low"] = min(r["low"], p); r["close"] = p; r["volume"] += q
+    return [{**r, **{k: str(r[k]) for k in ("open", "high", "low", "close", "volume")}} for _, r in sorted(out.items())]
+
+
+def merge_bars(cached, fresh, interval_ms: int, limit: int):
+    """Replace/append fresh bars onto the cached series; empty buckets copy the previous close."""
+    by = {r["open_time"]: r for r in cached}
+    for r in fresh:
+        old = by.get(r["open_time"])
+        if old is not None and r["open_time"] == cached[-1]["open_time"]:
+            r = {**r, "open": old["open"], "high": str(max(Decimal(old["high"]), Decimal(r["high"]))),
+                 "low": str(min(Decimal(old["low"]), Decimal(r["low"]))),
+                 "volume": str(Decimal(old["volume"]) + Decimal(r["volume"]))} if Decimal(old["volume"]) > 0 else r
+        by[r["open_time"]] = r
+    keys = sorted(by)
+    rows, prev = [], None
+    for k in range(keys[0], keys[-1] + 1, interval_ms):
+        r = by.get(k)
+        if r is None and prev is not None:
+            c = prev["close"]
+            r = {"open_time": k, "open": c, "high": c, "low": c, "close": c, "volume": "0", "close_time": k + interval_ms - 1}
+        if r is not None:
+            rows.append(r); prev = r
+    return rows[-limit:]
+
+
+async def _extend_with_trades(symbol: str, interval: str, limit: int):
+    cached = _KCACHE.get((symbol, interval))
+    iv = _IV_MS.get(interval)
+    if not cached or not iv:
+        return None
+    start = cached[-1]["open_time"]
+    if time.time() * 1000 - start > 6 * 3_600_000:      # too old to bridge with trades
+        return None
+    trades, frm = [], start
+    for _ in range(8):
+        data = await _request("GET", "/open/v1/market/agg-trades",
+                              {"symbol": symbol, "startTime": frm, "limit": 1000})
+        page = data.get("list", []) if isinstance(data, dict) else (data or [])
+        if not page:
+            break
+        trades += page
+        last = int(page[-1].get("T", 0))
+        if len(page) < 1000 or last <= frm:
+            break
+        frm = last + 1
+    rows = merge_bars(cached, bars_from_trades(trades, iv, start), iv, limit)
+    now = int(time.time() * 1000)
+    while rows and rows[-1]["close_time"] < now - iv:                # quiet market: carry the close forward
+        c = rows[-1]["close"]; k = rows[-1]["open_time"] + iv
+        rows.append({"open_time": k, "open": c, "high": c, "low": c, "close": c, "volume": "0", "close_time": k + iv - 1})
+    rows = rows[-limit:]
+    _KCACHE[(symbol, interval)] = rows
+    return rows
+
+
 def kline_sources(symbol: str, interval: str, limit: int):
     """Public candle endpoints in order; the last one takes the underscore symbol."""
     for url, underscore in KLINE_URLS:
@@ -258,9 +335,18 @@ async def klines(symbol: str, interval: str = "15m", limit: int = 120):
             rows = data
             break
         errors.append(f"{_host(url)}:boş")
-    if rows is None:
-        raise HTTPException(status_code=502, detail="Binance TR mum verisi alınamadı: " + "; ".join(errors)[:300])
-    return [_kline_row(r) for r in rows]
+    if rows is not None:
+        out = [_kline_row(r) for r in rows]
+        _KCACHE[(symbol, interval)] = out
+        return out
+    try:
+        bridged = await _extend_with_trades(symbol, interval, lim)
+    except Exception as exc:  # noqa: BLE001 - fall through to the error below
+        bridged = None
+        errors.append(f"agg-trades:{type(exc).__name__}")
+    if bridged:
+        return bridged
+    raise HTTPException(status_code=502, detail="Binance TR mum verisi alınamadı: " + "; ".join(errors)[:300])
 
 
 def _kline_row(r):
