@@ -96,13 +96,17 @@ def record_closed_trade(trade_id: str, net_pnl_try: str,
         inserted = cur.rowcount == 1
         if inserted:
             loss = max(Decimal("0"), -pnl)
+            current = conn.execute(
+                "SELECT realized_loss_try FROM try_daily_risk WHERE day_utc=?", (day,)
+            ).fetchone()
+            total_loss = (Decimal(current["realized_loss_try"]) if current else Decimal("0")) + loss
             conn.execute("""
                 INSERT INTO try_daily_risk(day_utc,realized_loss_try,trades_count)
                 VALUES(?,?,1)
                 ON CONFLICT(day_utc) DO UPDATE SET
-                    realized_loss_try=CAST(realized_loss_try AS REAL)+?,
+                    realized_loss_try=excluded.realized_loss_try,
                     trades_count=trades_count+1
-            """, (day, str(loss), float(loss)))
+            """, (day, str(total_loss)))
         conn.commit()
     return {"recorded": inserted, "day_utc": day, **snapshot(now)}
 
