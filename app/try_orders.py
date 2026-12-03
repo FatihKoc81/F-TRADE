@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from app import try_store
 
 
@@ -20,13 +20,9 @@ ALLOWED = {
 }
 
 
-def _connect():
-    try_store.initialize()
-    return try_store._connect()
-
-
 def initialize():
-    with _connect() as conn:
+    try_store.initialize()
+    with try_store._connect() as conn:
         conn.executescript("""
         CREATE TABLE IF NOT EXISTS try_order_intents (
             intent_id TEXT PRIMARY KEY,
@@ -48,6 +44,11 @@ def initialize():
         CREATE INDEX IF NOT EXISTS idx_try_order_status ON try_order_intents(status);
         """)
     return {"ok": True, "backend": "sqlite"}
+
+
+def _connect():
+    initialize()
+    return try_store._connect()
 
 
 def create_intent(intent_id: str, symbol: str, side: str, client_order_id: str,
@@ -80,16 +81,12 @@ def transition(intent_id: str, new_status: str, *, exchange_order_id=None,
         if new_status not in ALLOWED.get(old, set()):
             conn.rollback()
             raise ValueError(f"Invalid order transition: {old} -> {new_status}")
-        if executed_qty is not None:
-            q = Decimal(str(executed_qty))
-            if not q.is_finite() or q < 0:
-                conn.rollback()
-                raise ValueError("executed_qty must be a non-negative finite decimal")
-        if quote_qty is not None:
-            q = Decimal(str(quote_qty))
-            if not q.is_finite() or q < 0:
-                conn.rollback()
-                raise ValueError("quote_qty must be a non-negative finite decimal")
+        for label, value in (("executed_qty", executed_qty), ("quote_qty", quote_qty)):
+            if value is not None:
+                q = Decimal(str(value))
+                if not q.is_finite() or q < 0:
+                    conn.rollback()
+                    raise ValueError(f"{label} must be a non-negative finite decimal")
         conn.execute("""
             UPDATE try_order_intents SET status=?, exchange_order_id=COALESCE(?,exchange_order_id),
             order_list_id=COALESCE(?,order_list_id), executed_qty=COALESCE(?,executed_qty),
