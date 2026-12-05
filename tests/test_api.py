@@ -11,7 +11,7 @@ def test_health_is_paper_only():
     assert response.json()["mode"] == "paper-plus-binance-tr"
     assert response.json()["live_trading_enabled"] is False
     # The Android app compares this with the minimum server version it needs.
-    assert response.json()["version"] == "2.0.0"
+    assert response.json()["version"] == "2.1.0"
 
 
 def test_root_disables_live_trading():
