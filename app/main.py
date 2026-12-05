@@ -95,7 +95,7 @@ async def binance_tr_try_symbols():
         filters = {f.get("filterType"): f for f in item.get("filters", [])}
         result.append({"symbol": item.get("symbol"),
                        "min_notional_try": (filters.get("NOTIONAL") or {}).get("minNotional"),
-                       "spot_enabled": True})
+                       "spot_enabled": True, "filters": item.get("filters", [])})
     return {"exchange": "Binance TR", "quote_asset": "TRY", "items": result}
 
 
