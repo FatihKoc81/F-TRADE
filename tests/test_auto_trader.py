@@ -188,3 +188,15 @@ def test_tiny_dust_below_two_try_is_left(fake):
     fake.bal["ABC"] = [Decimal("0.01"), Decimal("0")]          # 0.10 TL
     assert asyncio.run(at.tick(scan_with("WAIT")))["action"] == "wait"
     assert fake.calls == []
+
+
+def test_dust_that_is_not_a_whole_lot_step_is_left(fake, monkeypatch):
+    at._SWEPT.clear()
+    meta = {**META, "filters": [{"filterType": "LOT_SIZE", "stepSize": "0.1", "minQty": "0.1"},
+                                {"filterType": "MARKET_LOT_SIZE", "stepSize": "0", "minQty": "0"}]}
+    async def symbols():
+        return [meta]
+    monkeypatch.setattr(ex, "symbols", symbols)
+    fake.bal["ABC"] = [Decimal("0.38"), Decimal("0")]          # 3.8 TL, 0.08 can never be sold
+    assert asyncio.run(at.tick(scan_with("WAIT")))["action"] == "wait"
+    assert fake.calls == []

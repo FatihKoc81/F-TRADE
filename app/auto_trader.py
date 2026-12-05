@@ -139,8 +139,12 @@ async def sweep_dust(bal, by_base, busy) -> dict | None:
         if not (SWEEP_MIN_TRY <= value < DUST_TRY) or price <= 0:
             continue
         # buy enough that dust + purchase is a whole number of lot steps worth >= the order minimum
-        lot = _filters(meta).get("MARKET_LOT_SIZE") or _filters(meta).get("LOT_SIZE", {})
-        step = _d(lot.get("stepSize"))
+        # Binance TR: MARKET_LOT_SIZE may say step 0 while LOT_SIZE still applies (BNB_TRY: 0.001)
+        fl = _filters(meta)
+        step = _d((fl.get("MARKET_LOT_SIZE") or {}).get("stepSize")) or _d((fl.get("LOT_SIZE") or {}).get("stepSize"))
+        lot = fl.get("LOT_SIZE", {})
+        if step > 0 and free % step != 0:
+            continue    # the dust is not a whole lot step: no buy can ever make it sellable (BNB 0.00038)
         target = max(free + SWEEP_BUY_TRY / price, _d(lot.get("minQty")))
         if step > 0:
             target = (target / step).to_integral_value(rounding="ROUND_CEILING") * step
