@@ -28,6 +28,9 @@ from app import equity, try_risk, try_store
 TICK_SECONDS = int(os.getenv("BINANCE_TR_AUTO_TICK", "60") or 60)
 STOP_LIMIT_GAP = Decimal("0.006")      # stop-limit 0.6 % under the stop trigger so it fills
 DUST_TRY = Decimal("10")               # below this a coin balance is dust, not a position
+SWEEP_MIN_TRY = Decimal("2")           # dust worth at least this is swept (owner 2026-12-05, BNB 8 TL)
+SWEEP_BUY_TRY = Decimal("10.50")       # Binance TR minimum order is 10 TL (market_buy needs > 10)
+_SWEPT: set = set()                    # assets tried this process: a failed sweep is not repeated
 
 LOG: deque = deque(maxlen=60)
 STATE = {"running": False, "last_tick": None, "last_error": None, "ticks": 0}
@@ -121,6 +124,50 @@ def exit_estimate(pos: dict, price: Decimal) -> Decimal:
     return qty * (exit_price - entry) - qty * (exit_price + entry) * Decimal("0.001")
 
 
+async def sweep_dust(bal, by_base, busy) -> dict | None:
+    """Unsellable small balance (2-10 TL, below the 10 TL order minimum): buy 10.50 TL of the same coin
+    so the total clears the minimum, then sell all of it at market. One asset per tick, once per process."""
+    free_try = bal.get("TRY", (Decimal(0), Decimal(0)))[0]
+    for asset, (free, locked) in bal.items():
+        meta = by_base.get(asset)
+        if asset == "TRY" or not meta or asset in _SWEPT or locked > 0 or meta["symbol"] in busy:
+            continue
+        if not meta.get("spotTradingEnable", True) or free <= 0:
+            continue
+        price = await _price(meta["symbol"])
+        value = free * price
+        if not (SWEEP_MIN_TRY <= value < DUST_TRY) or price <= 0:
+            continue
+        # buy enough that dust + purchase is a whole number of lot steps worth >= the order minimum
+        lot = _filters(meta).get("MARKET_LOT_SIZE") or _filters(meta).get("LOT_SIZE", {})
+        step = _d(lot.get("stepSize"))
+        target = max(free + SWEEP_BUY_TRY / price, _d(lot.get("minQty")))
+        if step > 0:
+            target = (target / step).to_integral_value(rounding="ROUND_CEILING") * step
+        spend = max(SWEEP_BUY_TRY, ((target - free) * price * Decimal("1.01")).quantize(Decimal("0.01")))
+        if spend > Decimal("30") or free_try < spend + try_risk.RESERVE_TRY:
+            continue
+        _SWEPT.add(asset)
+        _log("dust_sweep_buy", symbol=meta["symbol"], dust_try=str(value.quantize(Decimal("0.01"))),
+             spend_try=str(spend))
+        await ex.market_buy(meta["symbol"], spend)
+        total = free
+        for _ in range(6):
+            await asyncio.sleep(2)
+            total = _balances(await ex.account()).get(asset, (Decimal(0), Decimal(0)))[0]
+            if total > free:
+                break
+        if total <= free:
+            _log("dust_sweep_unconfirmed", symbol=meta["symbol"])
+            return {"action": "sweep_unconfirmed", "symbol": meta["symbol"]}
+        qty = _floor(total, step)
+        await ex.market_sell(meta["symbol"], qty)
+        _log("dust_sweep_sold", symbol=meta["symbol"], qty=str(qty),
+             value_try=str((qty * price).quantize(Decimal("0.01"))))
+        return {"action": "sweep", "symbol": meta["symbol"], "qty": str(qty)}
+    return None
+
+
 async def tick(scan_fn):
     """One decision step. scan_fn() -> the /trader/scan payload."""
     symbols = await ex.symbols()
@@ -188,6 +235,10 @@ async def tick(scan_fn):
         protected.append(meta["symbol"])
     if protected:
         return {"action": "protect", "symbol": protected[0], "symbols": protected}
+
+    swept = await sweep_dust(bal, by_base, held_symbols | set(positions))
+    if swept:
+        return swept
 
     open_symbols = held_symbols | set(positions)
     if len(open_symbols) >= try_risk.MAX_OPEN_POSITIONS:

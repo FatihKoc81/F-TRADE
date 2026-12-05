@@ -160,3 +160,31 @@ def test_exit_estimate_sides():
     pos = {"quantity": "2", "entry": "10", "stop": "9", "target": "12"}
     assert at.exit_estimate(pos, Decimal("12.1")) > Decimal("3.9")
     assert at.exit_estimate(pos, Decimal("8.9")) < Decimal("-2")
+
+
+def test_small_dust_is_bought_up_and_sold(fake):
+    at._SWEPT.clear()
+    fake.bal["ABC"] = [Decimal("0.5"), Decimal("0")]          # 5 TL at price 10: below the 10 TL minimum
+    sold = []
+    async def market_sell(symbol, qty):
+        sold.append(Decimal(qty)); fake.bal["ABC"][0] -= Decimal(qty); return {"orderId": 8}
+    at.ex.market_sell, old = market_sell, at.ex.market_sell
+    try:
+        res = asyncio.run(at.tick(scan_with("WAIT")))
+    finally:
+        at.ex.market_sell = old
+    assert res["action"] == "sweep"
+    buy = [c for c in fake.calls if c[0] == "buy"][0]
+    assert Decimal("10.50") <= buy[2] <= Decimal("11")
+    assert sold and sold[0] > Decimal("1.5") and fake.bal["ABC"][0] < Decimal("0.01")
+    assert try_store.open_position_rows() == []
+    # tried once per process: no second sweep
+    fake.bal["ABC"] = [Decimal("0.5"), Decimal("0")]
+    assert asyncio.run(at.tick(scan_with("WAIT")))["action"] == "wait"
+
+
+def test_tiny_dust_below_two_try_is_left(fake):
+    at._SWEPT.clear()
+    fake.bal["ABC"] = [Decimal("0.01"), Decimal("0")]          # 0.10 TL
+    assert asyncio.run(at.tick(scan_with("WAIT")))["action"] == "wait"
+    assert fake.calls == []
