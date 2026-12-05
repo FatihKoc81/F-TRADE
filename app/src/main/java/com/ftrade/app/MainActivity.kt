@@ -1596,17 +1596,12 @@ private fun LivePage(live: LiveState, modifier: Modifier = Modifier) {
             }
         }
         if (live.holdings.isNotEmpty()) item {
-            GlowCard(Modifier.fillMaxWidth(), padding = 14.dp) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("VARLIKLARIM", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Black, letterSpacing = 0.8.sp,
-                        modifier = Modifier.weight(1f))
-                    Text(TrMoney.format(live.holdings.sumOf { it.value ?: 0.0 }) + " ₺", color = White, fontSize = 12.sp, fontWeight = FontWeight.Black)
-                }
-                Spacer(Modifier.height(8.dp))
+            // No title or total (owner 2026-12-05): compact rows so five fit on the first screen; the page scrolls for more.
+            GlowCard(Modifier.fillMaxWidth(), padding = 12.dp) {
                 live.holdings.forEachIndexed { i, h ->
                     if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.5f)))
-                    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CoinBadge(h.asset, 28.dp)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CoinBadge(h.asset, 26.dp)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
