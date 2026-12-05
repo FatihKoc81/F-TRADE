@@ -57,7 +57,7 @@ def _rank_try_markets(markets, ticker_rows):
     )
 
 
-app = FastAPI(title="F-TRADE", version="2.0.0",
+app = FastAPI(title="F-TRADE", version="2.1.0",
               description="Binance TR Spot integration with 100 TRY budget guard and paper trading.",
               lifespan=lifespan)
 
