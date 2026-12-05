@@ -38,6 +38,7 @@ PRIOR_TRADES = 8          # Bayesian shrinkage: a strategy needs evidence to gai
 WEIGHT_MIN, WEIGHT_MAX = 0.25, 2.5
 MAX_HOLD_BARS = 48        # 12 hours on 15m candles
 MIN_TARGET_PCT = 0.015    # target must clear round-trip fees + slippage (~0.3%) five times
+RISK_OFF_EXTRA = 0.3      # added to the threshold while BTC is in a downtrend
 SOLO_FACTOR = 1.3         # a single bot needs 30% more score than a confluence of 2+ bots
 
 
@@ -260,9 +261,11 @@ def evaluate(candles, weights, params, regime="neutral", f=None, i=None, thresho
     if f["ema50"][i] is not None and f["ema200"][i] is not None and f["ema50"][i] < f["ema200"][i]:
         return {**base, "signal": "WAIT", "reason": "bear_market_filter"}
     target_pct = vol * params["stop_atr"] * params["tp_r"] / price
-    if contributions and regime == "risk_off":
-        # Altcoins rarely hold a long while BTC is in a downtrend; stand aside entirely.
-        return {**base, "signal": "WAIT", "reason": "risk_off_regime"}
+    if regime == "risk_off":
+        # BTC in a downtrend: only clearly stronger setups (owner 2026-12-05: "hiçbir şey alıp satmıyor";
+        # standing aside entirely kept the live bot idle for days).
+        threshold += RISK_OFF_EXTRA
+        base["threshold"] = round(threshold, 3)
     roc36 = f["roc36"][i]
     if contributions and btc_roc36 is not None and roc36 is not None and roc36 < btc_roc36:
         return {**base, "signal": "WAIT", "reason": "weak_vs_btc"}

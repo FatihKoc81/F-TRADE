@@ -248,6 +248,9 @@ async def trader_reconcile_order(intent_id: str):
             "message": "Borsa emir durumu ve gerçekleşen işlemler okundu; yeni emir gönderilmedi."}
 
 
+SCAN_PAIRS = int(os.getenv("BINANCE_TR_SCAN_PAIRS", "30") or 30)   # most liquid TRY pairs per scan
+
+
 @app.get("/trader/scan")
 async def trader_scan():
     """Read-only live-market scan: applies the existing strategy brain to TRY Spot pairs."""
@@ -278,7 +281,7 @@ async def trader_scan():
             eligible = _rank_try_markets(eligible, ticker_rows)
         except Exception:
             eligible.sort(key=lambda m: str(m.get("symbol", "")))
-        eligible = eligible[:12]
+        eligible = eligible[:SCAN_PAIRS]
         btc_meta = next((x for x in catalog if x.get("baseAsset") == "BTC"
                          and x.get("quoteAsset") == "TRY" and _binance_tr_market_type(x) == 1), None)
         btc_rows = await binance_tr_klines(btc_meta["symbol"], "15m", 300) if btc_meta else []

@@ -243,12 +243,16 @@ def test_performance_manager_benches_a_realistically_losing_bot(tmp_path):
     assert "squeeze" not in benched     # not enough evidence yet
 
 
-def test_no_new_longs_in_risk_off_regime():
+def test_risk_off_regime_needs_a_stronger_setup():
     weights = {s: 1.0 for s in brain.STRATEGIES}
     normal = brain.evaluate(breakout_candles(), weights, dict(brain.DEFAULT_PARAMS))
     assert normal["signal"] == "BUY"
     off = brain.evaluate(breakout_candles(), weights, dict(brain.DEFAULT_PARAMS), regime="risk_off")
-    assert off["signal"] == "WAIT" and off["reason"] == "risk_off_regime"
+    assert off["threshold"] == round(normal["threshold"] + brain.RISK_OFF_EXTRA, 3)
+    assert (off["signal"] == "BUY") == brain.confirmed(len(off["strategies"]), off["score"], off["threshold"])
+    weak = brain.evaluate(breakout_candles(), {s: 0.4 for s in brain.STRATEGIES}, dict(brain.DEFAULT_PARAMS),
+                          regime="risk_off")
+    assert weak["signal"] == "WAIT"
 
 
 def test_coin_lagging_btc_is_skipped():
