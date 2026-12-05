@@ -126,11 +126,11 @@ def open_position(position_id: str, symbol: str, quantity: str,
     with _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         exists = conn.execute(
-            "SELECT 1 FROM try_positions WHERE status='OPEN' LIMIT 1"
+            "SELECT 1 FROM try_positions WHERE status='OPEN' AND symbol=? LIMIT 1", (symbol,)
         ).fetchone()
         if exists:
             conn.rollback()
-            raise ValueError("An open TRY position is already recorded")
+            raise ValueError("An open TRY position is already recorded for this symbol")
         conn.execute("""
             INSERT INTO try_positions(position_id,symbol,quantity,entry_order_id,status,opened_at,
                                       entry,stop,target,try_before)
@@ -156,3 +156,10 @@ def open_position_row() -> dict | None:
     with _connect() as conn:
         row = conn.execute("SELECT * FROM try_positions WHERE status='OPEN' ORDER BY opened_at LIMIT 1").fetchone()
         return dict(row) if row else None
+
+
+def open_position_rows() -> list[dict]:
+    initialize()
+    with _connect() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM try_positions WHERE status='OPEN' ORDER BY opened_at").fetchall()]

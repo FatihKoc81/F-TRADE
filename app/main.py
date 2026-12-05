@@ -102,8 +102,8 @@ async def binance_tr_try_symbols():
 @app.get("/trader/config")
 async def trader_config():
     return {"exchange": "Binance TR", "market": "Spot", "budget_try": str(binance_tr_budget()),
-            "max_order_try": "90.00", "reserve_try": "10.00",
-            "max_open_positions": 1, "live_trading_enabled": binance_tr_live_enabled(),
+            "max_order_try": str(try_risk.SLOT_TRY), "reserve_try": "10.00",
+            "max_open_positions": try_risk.MAX_OPEN_POSITIONS, "live_trading_enabled": binance_tr_live_enabled(),
             "automatic_execution": False, "risk_engine_ready": True,
             "durable_state_ready": True, "state_backend": "local_sqlite",
             "order_reconciliation_ready": False, "oco_monitoring_ready": False,
@@ -131,7 +131,7 @@ async def trader_readiness():
         "oco_monitoring_ready": False,
         "daily_risk_state": risk,
         "budget_try": str(binance_tr_budget()),
-        "max_order_try": "90.00",
+        "max_order_try": str(try_risk.SLOT_TRY),
         "reserve_try": "10.00",
         "blockers": [
             "Borsa emir sonucu, gerçekleşen miktar ve komisyon mutabakatı tamamlanmadı.",
@@ -266,7 +266,7 @@ async def trader_scan():
                 minimum = float(notional.get("minNotional", notional.get("minNotionalValue", 0)) or 0)
             except (TypeError, ValueError):
                 minimum = 0
-            if minimum >= 90:
+            if minimum >= float(try_risk.SLOT_TRY):
                 continue
             eligible.append(meta)
         # Prefer liquid markets when ticker turnover data is available.

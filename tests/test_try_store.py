@@ -27,10 +27,12 @@ def test_closed_trade_recording_is_idempotent(tmp_path, monkeypatch):
     assert Decimal(again["daily_loss_try"]) == Decimal("1")
 
 
-def test_only_one_open_position(tmp_path, monkeypatch):
+def test_one_open_position_per_symbol(tmp_path, monkeypatch):
     monkeypatch.setenv("FTRADE_TR_DB_PATH", str(tmp_path / "risk.sqlite3"))
     try_store.open_position("p1", "BTC_TRY", "0.00001")
-    with pytest.raises(ValueError):
-        try_store.open_position("p2", "ETH_TRY", "0.01")
-    assert try_store.close_position("p1") is True
     try_store.open_position("p2", "ETH_TRY", "0.01")
+    with pytest.raises(ValueError):
+        try_store.open_position("p3", "BTC_TRY", "0.01")
+    assert [r["symbol"] for r in try_store.open_position_rows()] == ["BTC_TRY", "ETH_TRY"]
+    assert try_store.close_position("p1") is True
+    try_store.open_position("p3", "BTC_TRY", "0.01")

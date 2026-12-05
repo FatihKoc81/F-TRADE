@@ -2,7 +2,7 @@
 
 Hard limits (all fail closed):
 - runs only when BINANCE_TR_LIVE_TRADING=true AND BINANCE_TR_AUTO=true;
-- TRY pairs only, total budget <= 100 TL, 10 TL reserve, one open position, <= 3 entries a day,
+- TRY pairs only, total budget <= 100 TL, 10 TL reserve, up to 5 coins at once (18 TL each), <= 10 entries a day,
   stop for the day after 3 TL realised loss (try_risk / try_store);
 - every entry is protected on the exchange by an OCO (take profit + stop-limit), so a restart or a
   Render spin-down never leaves a position unprotected for long; a held coin without an OCO is
@@ -107,6 +107,20 @@ async def protect(symbol: str, meta: dict, qty: Decimal, entry: Decimal, stop: D
     return {"oco": res}
 
 
+def exit_estimate(pos: dict, price: Decimal) -> Decimal:
+    """Realised P/L of a position its OCO closed: target or stop-limit, whichever side the price is on,
+    minus ~0.2 % fees. Exact account P/L is in equity.py; this only feeds the daily loss limit."""
+    qty, entry = _d(pos.get("quantity")), _d(pos.get("entry"))
+    stop, target = _d(pos.get("stop")), _d(pos.get("target"))
+    if qty <= 0 or entry <= 0:
+        return Decimal("0")
+    if stop > 0 and target > 0:
+        exit_price = target if price >= (stop + target) / 2 else stop * (Decimal("1") - STOP_LIMIT_GAP)
+    else:
+        exit_price = price or entry
+    return qty * (exit_price - entry) - qty * (exit_price + entry) * Decimal("0.001")
+
+
 async def tick(scan_fn):
     """One decision step. scan_fn() -> the /trader/scan payload."""
     symbols = await ex.symbols()
@@ -117,7 +131,7 @@ async def tick(scan_fn):
         _log("account_cannot_trade")
         return {"action": "none", "reason": "can_trade false"}
     bal = _balances(wallet)
-    pos = try_store.open_position_row()
+    positions = {p["symbol"]: p for p in try_store.open_position_rows()}
 
     # 1) existing coin holdings -> keep them protected
     held = []
@@ -135,16 +149,24 @@ async def tick(scan_fn):
         price = await _price(meta["symbol"])
         if tradable * price >= DUST_TRY:
             held.append((asset, meta, free, locked, price))
+    held_symbols = {meta["symbol"] for _, meta, *_ in held}
 
-    if pos and not any(meta["symbol"] == pos["symbol"] for _, meta, *_ in held):
-        # the OCO (or a stop sell) closed it: book the realised P/L from the TRY balance
-        try_after = sum(bal.get("TRY", (Decimal(0), Decimal(0))))
-        pnl = try_after - _d(pos.get("try_before"))
+    for symbol, pos in list(positions.items()):
+        if symbol in held_symbols:
+            continue
+        # the OCO (or a stop sell) closed it: book the estimated realised P/L
+        price = Decimal("0")
+        try:
+            price = await _price(symbol)
+        except Exception:
+            pass
+        pnl = exit_estimate(pos, price)
         try_store.record_closed_trade(pos["position_id"], str(pnl))
         try_store.close_position(pos["position_id"])
-        _log("position_closed", symbol=pos["symbol"], pnl_try=str(pnl.quantize(Decimal("0.01"))))
-        pos = None
+        _log("position_closed", symbol=symbol, pnl_try=str(pnl.quantize(Decimal("0.01"))))
+        del positions[symbol]
 
+    protected = []
     for asset, meta, free, locked, price in held:
         if locked > 0:
             continue            # OCO already working on the exchange
@@ -152,39 +174,43 @@ async def tick(scan_fn):
         qty = _floor(free, _d(lot.get("stepSize")))
         if qty <= 0 or qty * price < DUST_TRY:
             continue
-        if pos and pos["symbol"] == meta["symbol"] and pos.get("stop") and pos.get("target"):
+        pos = positions.get(meta["symbol"])
+        if pos and pos.get("stop") and pos.get("target"):
             stop, target, entry = _d(pos["stop"]), _d(pos["target"]), _d(pos.get("entry"))
         else:
             stop, target = fallback_exit(price, None)
             entry = price
             if not pos:
                 try_store.open_position(uuid.uuid4().hex[:16], meta["symbol"], str(qty), None,
-                                        entry=str(price), stop=str(stop), target=str(target),
-                                        try_before=str(sum(bal.get("TRY", (0, 0))) + qty * price))
-                pos = try_store.open_position_row()
+                                        entry=str(price), stop=str(stop), target=str(target))
+                positions[meta["symbol"]] = {"symbol": meta["symbol"]}
         await protect(meta["symbol"], meta, qty, entry, stop, target)
-        return {"action": "protect", "symbol": meta["symbol"]}
+        protected.append(meta["symbol"])
+    if protected:
+        return {"action": "protect", "symbol": protected[0], "symbols": protected}
 
-    if held or pos:
-        return {"action": "hold", "symbol": (pos or {}).get("symbol") or held[0][1]["symbol"]}
+    open_symbols = held_symbols | set(positions)
+    if len(open_symbols) >= try_risk.MAX_OPEN_POSITIONS:
+        return {"action": "hold", "symbol": sorted(open_symbols)[0], "symbols": sorted(open_symbols)}
 
-    # 2) flat -> look for one new entry
+    # 2) a free slot -> look for one new entry (one per 15 min scan)
     free_try = bal.get("TRY", (Decimal(0), Decimal(0)))[0]
     if time.time() - _LAST_SCAN["t"] < SCAN_EVERY:
-        return {"action": "wait", "reason": "sonraki 15 dk mum taraması bekleniyor"}
+        return {"action": "hold" if open_symbols else "wait", "symbols": sorted(open_symbols),
+                "reason": "sonraki 15 dk mum taraması bekleniyor"}
     _LAST_SCAN["t"] = time.time()
     scan = await scan_fn()
     items = [x for x in scan.get("items", [])
              if by_symbol.get(x.get("symbol"), {}).get("ocoEnable", False)]
-    plan = try_risk.make_plan(items, free_try, ex.budget_try(), risk_state=try_store.snapshot())
+    risk = {**try_store.snapshot(), "open_positions": len(open_symbols)}
+    plan = try_risk.make_plan(items, free_try, ex.budget_try(), risk_state=risk, exclude=open_symbols)
     if plan.get("status") != "proposal":
-        return {"action": "wait", "reason": plan.get("reason"), "regime": scan.get("market_regime")}
+        return {"action": "hold" if open_symbols else "wait", "symbols": sorted(open_symbols), "reason": plan.get("reason"), "regime": scan.get("market_regime")}
     symbol = plan["symbol"]
     meta = by_symbol[symbol]
     base = meta["baseAsset"]
     spend = _d(plan["proposed_order_try"])
     base_before = sum(bal.get(base, (Decimal(0), Decimal(0))))
-    try_before = sum(bal.get("TRY", (Decimal(0), Decimal(0))))
     _log("buy", symbol=symbol, spend_try=str(spend), score=plan.get("score"),
          stop=plan.get("stop_loss_try"), target=plan.get("take_profit_try"))
     order = await ex.market_buy(symbol, spend)
@@ -200,8 +226,7 @@ async def tick(scan_fn):
         return {"action": "buy_unconfirmed", "symbol": symbol}
     entry = spend / got
     try_store.open_position(uuid.uuid4().hex[:16], symbol, str(got), str((order or {}).get("orderId", "")),
-                            entry=str(entry), stop=plan["stop_loss_try"], target=plan["take_profit_try"],
-                            try_before=str(try_before))
+                            entry=str(entry), stop=plan["stop_loss_try"], target=plan["take_profit_try"])
     _log("bought", symbol=symbol, qty=str(got), entry=str(entry))
     lot = _filters(meta).get("LOT_SIZE", {})
     qty = _floor(got, _d(lot.get("stepSize")))
@@ -255,4 +280,5 @@ async def loop(scan_fn):
 def status():
     return {"enabled": enabled(), "live_trading_enabled": ex.live_enabled(), **STATE,
             "risk": try_store.snapshot(), "position": try_store.open_position_row(),
+            "positions": try_store.open_position_rows(), "max_open_positions": try_risk.MAX_OPEN_POSITIONS,
             "log": list(LOG)[-25:]}

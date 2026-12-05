@@ -31,7 +31,7 @@ class Fake:
     async def market_buy(self, symbol, spend):
         self.calls.append(("buy", symbol, Decimal(spend)))
         self.bal["TRY"][0] -= Decimal(spend)
-        self.bal["ABC"][0] += (Decimal(spend) / self.price) * Decimal("0.999")
+        self.bal[symbol.split("_")[0]][0] += (Decimal(spend) / self.price) * Decimal("0.999")
         return {"orderId": 7}
 
     async def market_sell(self, symbol, qty):
@@ -40,8 +40,8 @@ class Fake:
 
     async def oco_sell(self, symbol, qty, tp, stop, sl):
         self.calls.append(("oco", symbol, Decimal(qty), Decimal(tp), Decimal(stop), Decimal(sl)))
-        self.bal["ABC"][1] += Decimal(qty)
-        self.bal["ABC"][0] -= Decimal(qty)
+        self.bal[symbol.split("_")[0]][1] += Decimal(qty)
+        self.bal[symbol.split("_")[0]][0] -= Decimal(qty)
         return {"orderListId": 9}
 
 
@@ -124,3 +124,39 @@ def test_sub_lot_dust_is_ignored(fake):
     fake.bal["ABC"] = [Decimal("0.004"), Decimal("0")]   # 120 TL but below the 0.01 lot step
     res = asyncio.run(at.tick(scan_with("WAIT")))
     assert res["action"] == "wait"
+
+
+META2 = {**META, "symbol": "XYZ_TRY", "baseAsset": "XYZ"}
+
+
+def test_holds_several_coins_and_buys_into_free_slot(fake, monkeypatch):
+    async def symbols():
+        return [META, META2]
+    monkeypatch.setattr(ex, "symbols", symbols)
+    fake.bal["XYZ"] = [Decimal("0"), Decimal("0")]
+
+    def scan(sym):
+        async def s():
+            return {"items": [{"symbol": sym, "signal": "BUY", "score": 2.0, "threshold": 1.0,
+                               "price_try": "10", "atr_try": "0.1", "min_notional_try": "10"}]}
+        return s
+    assert asyncio.run(at.tick(scan("ABC_TRY")))["action"] == "bought"
+    # ABC is held and protected: a second coin is still bought
+    assert asyncio.run(at.tick(scan("XYZ_TRY")))["action"] == "bought"
+    buys = [c for c in fake.calls if c[0] == "buy"]
+    assert [b[1] for b in buys] == ["ABC_TRY", "XYZ_TRY"] and all(b[2] <= Decimal("18") for b in buys)
+    assert len(try_store.open_position_rows()) == 2
+    # ABC already open: never bought twice
+    assert asyncio.run(at.tick(scan("ABC_TRY")))["action"] == "hold"
+    # ABC's OCO hit the target: closed with a profit, XYZ stays open
+    fake.bal["ABC"] = [Decimal("0"), Decimal("0")]
+    fake.price = Decimal("11")
+    asyncio.run(at.tick(scan("XYZ_TRY")))
+    assert [r["symbol"] for r in try_store.open_position_rows()] == ["XYZ_TRY"]
+    assert try_store.snapshot()["daily_loss_try"] == "0"
+
+
+def test_exit_estimate_sides():
+    pos = {"quantity": "2", "entry": "10", "stop": "9", "target": "12"}
+    assert at.exit_estimate(pos, Decimal("12.1")) > Decimal("3.9")
+    assert at.exit_estimate(pos, Decimal("8.9")) < Decimal("-2")

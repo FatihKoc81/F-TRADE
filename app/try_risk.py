@@ -4,8 +4,9 @@ from decimal import Decimal, InvalidOperation
 TOTAL_CAP = Decimal("100.00")
 RESERVE_TRY = Decimal("10.00")
 DAILY_LOSS_LIMIT = Decimal("3.00")
-MAX_DAILY_TRADES = 3
-MAX_OPEN_POSITIONS = 1
+MAX_DAILY_TRADES = 10
+MAX_OPEN_POSITIONS = 5          # owner 2026-12-05: up to 5 coins at once
+SLOT_TRY = (TOTAL_CAP - RESERVE_TRY) / MAX_OPEN_POSITIONS   # 18 TL per coin
 MAX_RISK_PER_TRADE = Decimal("1.00")
 STOP_ATR_MULTIPLIER = Decimal("2.2")
 TAKE_PROFIT_R_MULTIPLIER = Decimal("2.0")
@@ -20,12 +21,14 @@ def _dec(value, default=Decimal("0")):
         return default
 
 
-def make_plan(scan_items, free_try, budget_try, risk_state=None):
+def make_plan(scan_items, free_try, budget_try, risk_state=None, exclude=()):
     """Create one proposal. State is caller-supplied; absent durable state means no execution."""
     state = risk_state or {}
     budget = min(max(_dec(budget_try), Decimal("0")), TOTAL_CAP)
     available = min(max(_dec(free_try), Decimal("0")), budget)
-    deployable = max(Decimal("0"), min(available, budget - RESERVE_TRY))
+    slot = max(Decimal("0"), (budget - RESERVE_TRY) / MAX_OPEN_POSITIONS)
+    # each coin gets one slot; the 10 TL reserve always stays as free TRY
+    deployable = max(Decimal("0"), min(available - RESERVE_TRY, slot))
     daily_loss_used = max(Decimal("0"), _dec(state.get("daily_loss_try")))
     trades_today = max(0, int(_dec(state.get("trades_today"))))
     open_positions = max(0, int(_dec(state.get("open_positions"))))
@@ -46,9 +49,10 @@ def make_plan(scan_items, free_try, budget_try, risk_state=None):
     if trades_today >= MAX_DAILY_TRADES:
         return blocked("blocked_daily_trade_limit", "Günlük işlem sayısı sınırına ulaşıldı.")
     if open_positions >= MAX_OPEN_POSITIONS:
-        return blocked("blocked_open_position", "Bir açık pozisyon zaten kayıtlı.")
+        return blocked("blocked_open_position", f"Aynı anda en fazla {MAX_OPEN_POSITIONS} coin açık olabilir.")
     candidates = [
         item for item in (scan_items or [])
+        if item.get("symbol") not in set(exclude)
         if item.get("signal") == "BUY"
         and _dec(item.get("price_try")) > 0
         and _dec(item.get("atr_try")) > 0
@@ -70,7 +74,7 @@ def make_plan(scan_items, free_try, budget_try, risk_state=None):
                        symbol=candidate.get("symbol"))
 
     stop_pct = stop_distance / price
-    # Size by the lesser of the 90 TL deployable cap and 1 TL planned loss.
+    # Size by the lesser of the coin's slot (18 TL) and 1 TL planned loss.
     risk_sized = MAX_RISK_PER_TRADE / (stop_pct + ROUND_TRIP_COST_BUFFER)
     proposed = min(deployable, risk_sized).quantize(Decimal("0.01"))
     if proposed <= minimum or proposed <= 0:

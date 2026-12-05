@@ -135,8 +135,9 @@ private suspend fun refreshLive(live: LiveState, prefs: android.content.SharedPr
             val hm = runCatching { val h = t.substring(11, 13).toInt(); "%02d:%s".format((h + 3) % 24, t.substring(14, 16)) }.getOrDefault("")
             hm + "|" + e.optString("event") + "|" + e.optString("detail").ifEmpty { e.optString("symbol") }
         }
-        val pos = st.optJSONObject("position")
-        live.position = if (pos == null) "" else pos.optString("symbol") + " · " + pos.optString("quantity")
+        val ps = st.optJSONArray("positions")
+        live.position = if (ps != null) (0 until ps.length()).joinToString(" ") { ps.getJSONObject(it).optString("symbol").substringBefore("_") }
+            else st.optJSONObject("position")?.optString("symbol")?.substringBefore("_").orEmpty()
         val acc = JSONObject(getUrl("$LIVE_API/binance-tr/account"))
         val bal = acc.optJSONArray("balances")
         var tl = 0.0; val other = mutableListOf<String>()
@@ -1570,9 +1571,9 @@ private fun LivePage(live: LiveState, modifier: Modifier = Modifier) {
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatChip("POZİSYON", if (live.position.isEmpty()) "Yok" else live.position.substringBefore(" "),
+                StatChip("POZİSYON", if (live.position.isEmpty()) "Yok" else live.position.split(" ").let { if (it.size == 1) it[0] else "${it.size} / 5" },
                     if (live.position.isEmpty()) White else Up, Modifier.weight(1f))
-                StatChip("BUGÜN İŞLEM", "${live.tradesToday} / 3", White, Modifier.weight(1f))
+                StatChip("BUGÜN İŞLEM", "${live.tradesToday} / 10", White, Modifier.weight(1f))
                 StatChip("SON TARAMA", live.lastTick.removeSuffix(" UTC").let { t ->
                     runCatching { val (h, m) = t.split(":").map { it.toInt() }; "%02d:%02d".format((h + 3) % 24, m) }.getOrDefault("—") },
                     NeonSoft, Modifier.weight(1f))
@@ -1599,12 +1600,16 @@ private fun LivePage(live: LiveState, modifier: Modifier = Modifier) {
             GlowCard(Modifier.fillMaxWidth(), padding = 14.dp) {
                 Text("RİSK KURALLARI", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Black, letterSpacing = 0.8.sp)
                 Spacer(Modifier.height(8.dp))
-                listOf("Bütçe" to "${live.budget.ifEmpty { "100" }} ₺", "Tek alım en fazla" to "90 ₺", "Yedek" to "10 ₺",
-                    "Günlük zarar sınırı" to "3 ₺", "Aynı anda" to "1 coin").forEach { (k, v) ->
+                listOf("Bütçe" to "${live.budget.ifEmpty { "100" }} ₺", "Coin başına en fazla" to "18 ₺", "Yedek" to "10 ₺",
+                    "Günlük zarar sınırı" to "3 ₺", "Aynı anda" to "5 coin").forEach { (k, v) ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                         Text(k, color = White.copy(alpha = 0.8f), fontSize = 12.sp, modifier = Modifier.weight(1f))
                         Text(v, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
+                }
+                if (live.position.contains(" ")) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Açık coinler: " + live.position.replace(" ", "  ·  "), color = Up, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
                 val dust = live.balances.filter { it.first != "TRY" }
                 if (dust.isNotEmpty()) {

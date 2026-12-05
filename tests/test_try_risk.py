@@ -13,7 +13,7 @@ BUY = {
 def test_plan_caps_budget_and_keeps_reserve():
     plan = make_plan([BUY], "150", "100")
     assert plan["status"] == "proposal"
-    assert Decimal(plan["proposed_order_try"]) == Decimal("90.00")
+    assert Decimal(plan["proposed_order_try"]) == Decimal("18.00")   # 90 TL / 5 coins
     assert Decimal(plan["reserve_try"]) == RESERVE_TRY
     assert Decimal(plan["max_total_budget_try"]) == TOTAL_CAP
     assert Decimal(plan["planned_max_loss_try"]) <= Decimal("1.00")
@@ -40,8 +40,12 @@ def test_bad_wallet_values_are_fail_closed():
 
 def test_daily_loss_trade_count_and_open_position_gates():
     loss = make_plan([BUY], "100", "100", {"daily_loss_try": str(DAILY_LOSS_LIMIT)})
-    trades = make_plan([BUY], "100", "100", {"trades_today": 3})
-    position = make_plan([BUY], "100", "100", {"open_positions": 1})
+    trades = make_plan([BUY], "100", "100", {"trades_today": 10})
+    position = make_plan([BUY], "100", "100", {"open_positions": 5})
+    assert make_plan([BUY], "100", "100", {"open_positions": 4})["status"] == "proposal"
+    assert make_plan([BUY], "100", "100", exclude={"BTC_TRY"})["status"] == "no_valid_signal"
+    assert make_plan([BUY], "25", "100")["status"] == "proposal"          # 15 TL left after the reserve
+    assert make_plan([BUY], "19", "100")["status"] == "blocked_minimum_or_risk"   # reserve stays
     assert loss["status"] == "blocked_daily_loss"
     assert trades["status"] == "blocked_daily_trade_limit"
     assert position["status"] == "blocked_open_position"
