@@ -64,27 +64,40 @@ def periods(points: list[tuple[int, float]], current: float, now: float) -> dict
     return out
 
 
-async def current_equity() -> Decimal:
-    """TRY + every coin balance valued at its last TRY price (dust included)."""
+async def holdings() -> list[dict]:
+    """Every balance with its last TRY price and value (TRY itself at 1), largest value first."""
     wallet = await ex.account()
     tradable = {m.get("baseAsset"): m.get("symbol") for m in await ex.symbols() if m.get("quoteAsset") == "TRY"}
-    total = Decimal("0")
+    out = []
     for b in wallet.get("balances", []):
         qty = Decimal(str(b.get("total", "0")))
-        if b["asset"] == "TRY":
-            total += qty
-        elif qty > 0 and b["asset"] in tradable:
+        if qty <= 0:
+            continue
+        price = Decimal("1") if b["asset"] == "TRY" else None
+        if price is None and b["asset"] in tradable:
             try:
-                total += qty * await ex.last_price(tradable[b["asset"]])
+                price = await ex.last_price(tradable[b["asset"]])
             except Exception:
-                pass
-    return total
+                price = None
+        out.append({"asset": b["asset"], "quantity": str(qty.normalize()), "price_try": str(price) if price else None,
+                    "value_try": str((qty * price).quantize(Decimal("0.01"))) if price else None,
+                    "locked": str(Decimal(str(b.get("locked", "0"))).normalize())})
+    out.sort(key=lambda h: Decimal(h["value_try"] or "0"), reverse=True)
+    return out
+
+
+async def current_equity(items: list[dict] | None = None) -> Decimal:
+    """TRY + every coin balance valued at its last TRY price (dust included)."""
+    items = items if items is not None else await holdings()
+    return sum((Decimal(h["value_try"]) for h in items if h["value_try"]), Decimal("0"))
 
 
 async def summary(now: float | None = None) -> dict:
     now = now if now is not None else time.time()
-    eq = await current_equity()
+    items = await holdings()
+    eq = await current_equity(items)
     record(eq, now)
     pts = history()
     return {"equity_try": str(eq.quantize(Decimal("0.01"))), "periods": periods(pts, float(eq), now),
+            "holdings": items,
             "snapshots": [[t, round(v, 4)] for t, v in pts]}

@@ -80,7 +80,11 @@ private class LiveState {
     /** day / week / month: (percent, TL) or null when there is no history yet. */
     var pnl by mutableStateOf<List<Pair<Double, Double>?>>(listOf(null, null, null))
     var equity by mutableStateOf(Double.NaN)
+    var holdings by mutableStateOf<List<HoldingView>>(emptyList())
 }
+
+/** One balance of the real account: amount, last TRY price and value (null when there is no TRY pair). */
+private data class HoldingView(val asset: String, val qty: Double, val price: Double?, val value: Double?, val locked: Boolean)
 
 private val TrZone = java.util.TimeZone.getTimeZone("GMT+03:00")
 
@@ -116,6 +120,11 @@ private suspend fun refreshPnl(live: LiveState, prefs: android.content.SharedPre
     val keep = merged.filterKeys { it > now / 1000 - 40 * 86400L }
     prefs.edit().putString("pnl_snaps", JSONArray(keep.map { JSONArray().put(it.key).put(it.value) }).toString()).apply()
     live.pnl = pnlPeriods(keep.map { it.key to it.value }, eq, now)
+    live.holdings = res.optJSONArray("holdings").mapObjects {
+        HoldingView(it.optString("asset"), it.optString("quantity").toDoubleOrNull() ?: 0.0,
+            it.optString("price_try").toDoubleOrNull(), it.optString("value_try").toDoubleOrNull(),
+            (it.optString("locked").toDoubleOrNull() ?: 0.0) > 0)
+    }
     live.equity = eq
 }
 
@@ -1596,6 +1605,33 @@ private fun LivePage(live: LiveState, modifier: Modifier = Modifier) {
                 }
             }
         }
+        if (live.holdings.isNotEmpty()) item {
+            GlowCard(Modifier.fillMaxWidth(), padding = 14.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("VARLIKLARIM", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Black, letterSpacing = 0.8.sp,
+                        modifier = Modifier.weight(1f))
+                    Text(TrMoney.format(live.holdings.sumOf { it.value ?: 0.0 }) + " ₺", color = White, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                }
+                Spacer(Modifier.height(8.dp))
+                live.holdings.forEachIndexed { i, h ->
+                    if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.5f)))
+                    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CoinBadge(h.asset, 28.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (h.asset == "TRY") "Türk lirası" else h.asset, color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                if (h.locked && h.asset != "TRY") Text("  · emirde", color = Up, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Text(if (h.asset == "TRY") "Nakit" else qty(h.qty) + " adet" + (h.price?.let { "  ·  " + price(it) + " ₺" } ?: ""),
+                                color = Muted, fontSize = 10.sp, maxLines = 1)
+                        }
+                        Text(h.value?.let { (if (it < 0.01) "<0,01" else TrMoney.format(it)) + " ₺" } ?: "—",
+                            color = White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                    }
+                }
+            }
+        }
         item {
             GlowCard(Modifier.fillMaxWidth(), padding = 14.dp) {
                 Text("RİSK KURALLARI", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Black, letterSpacing = 0.8.sp)
@@ -1610,12 +1646,6 @@ private fun LivePage(live: LiveState, modifier: Modifier = Modifier) {
                 if (live.position.contains(" ")) {
                     Spacer(Modifier.height(6.dp))
                     Text("Açık coinler: " + live.position.replace(" ", "  ·  "), color = Up, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-                val dust = live.balances.filter { it.first != "TRY" }
-                if (dust.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("Küçük bakiye: " + dust.joinToString("  ·  ") { (a, v) -> "$a ${java.math.BigDecimal(v).stripTrailingZeros().toPlainString()}" },
-                        color = Muted, fontSize = 10.sp)
                 }
             }
         }
