@@ -23,7 +23,7 @@ from decimal import Decimal, ROUND_DOWN
 import httpx
 
 from app import binance_tr as ex
-from app import try_risk, try_store
+from app import equity, try_risk, try_store
 
 TICK_SECONDS = int(os.getenv("BINANCE_TR_AUTO_TICK", "60") or 60)
 STOP_LIMIT_GAP = Decimal("0.006")      # stop-limit 0.6 % under the stop trigger so it fills
@@ -223,6 +223,7 @@ async def _keepalive():
 async def loop(scan_fn):
     """Background task started with the app; idles unless enabled()."""
     last_ping = 0.0
+    last_equity = 0.0
     while True:
         try:
             if enabled():
@@ -234,6 +235,12 @@ async def loop(scan_fn):
                 STATE["ticks"] += 1
                 STATE["last_tick"] = {"t": datetime.now(timezone.utc).isoformat(timespec="seconds"), **res}
                 STATE["last_error"] = None
+                if time.time() - last_equity > equity.EVERY:
+                    last_equity = time.time()
+                    try:
+                        equity.record(await equity.current_equity())
+                    except Exception:
+                        pass
             else:
                 STATE["running"] = False
         except asyncio.CancelledError:

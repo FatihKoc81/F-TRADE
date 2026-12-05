@@ -77,9 +77,50 @@ private class LiveState {
     var balances by mutableStateOf<List<Pair<String, Double>>>(emptyList())
     var log by mutableStateOf<List<String>>(emptyList())
     var budget by mutableStateOf("")
+    /** day / week / month: (percent, TL) or null when there is no history yet. */
+    var pnl by mutableStateOf<List<Pair<Double, Double>?>>(listOf(null, null, null))
+    var equity by mutableStateOf(Double.NaN)
 }
 
-private suspend fun refreshLive(live: LiveState) {
+private val TrZone = java.util.TimeZone.getTimeZone("GMT+03:00")
+
+/** Period P&L from value snapshots (ts seconds → TL); same rule as the server's equity.periods. */
+private fun pnlPeriods(points: List<Pair<Long, Double>>, current: Double, nowMs: Long): List<Pair<Double, Double>?> {
+    val pts = points.filter { it.second > 0 }.sortedBy { it.first }
+    val cal = java.util.Calendar.getInstance(TrZone).apply {
+        timeInMillis = nowMs; set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val day = cal.timeInMillis / 1000
+    val week = day - ((cal.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7) * 86400L
+    val month = day - (cal.get(java.util.Calendar.DAY_OF_MONTH) - 1) * 86400L
+    return listOf(day, week, month).map { start ->
+        val base = pts.firstOrNull { it.first >= start } ?: pts.lastOrNull()
+        base?.let { (current - it.second) / it.second * 100 to (current - it.second) }
+    }
+}
+
+private suspend fun refreshPnl(live: LiveState, prefs: android.content.SharedPreferences) {
+    val res = JSONObject(getUrl("$LIVE_API/trader/pnl"))
+    val eq = res.optString("equity_try").toDoubleOrNull() ?: return
+    // Render's disk is wiped on deploys: keep the history on the phone too (one value per 15 min).
+    val merged = sortedMapOf<Long, Double>()
+    runCatching { JSONArray(prefs.getString("pnl_snaps", "[]")) }.getOrNull()?.let { a ->
+        for (i in 0 until a.length()) a.optJSONArray(i)?.let { merged[it.optLong(0) / 900 * 900] = it.optDouble(1) }
+    }
+    res.optJSONArray("snapshots")?.let { a ->
+        for (i in 0 until a.length()) a.optJSONArray(i)?.let { merged.putIfAbsent(it.optLong(0) / 900 * 900, it.optDouble(1)) }
+    }
+    val now = System.currentTimeMillis()
+    merged.putIfAbsent(now / 1000 / 900 * 900, eq)
+    val keep = merged.filterKeys { it > now / 1000 - 40 * 86400L }
+    prefs.edit().putString("pnl_snaps", JSONArray(keep.map { JSONArray().put(it.key).put(it.value) }).toString()).apply()
+    live.pnl = pnlPeriods(keep.map { it.key to it.value }, eq, now)
+    live.equity = eq
+}
+
+private suspend fun refreshLive(live: LiveState, prefs: android.content.SharedPreferences) {
+    runCatching { refreshPnl(live, prefs) }
     try {
         val st = JSONObject(getUrl("$LIVE_API/trader/auto/status"))
         live.running = st.optBoolean("running") && st.optBoolean("enabled")
@@ -493,8 +534,9 @@ private fun FTradeScreen() {
     val update = remember { UpdateState() }
     val installedVersion = remember { Updater.installedVersion(context) }
     val live = remember { LiveState() }
+    val livePrefs = remember { context.getSharedPreferences("ftrade_live", android.content.Context.MODE_PRIVATE) }
     var updateDialog by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { while (true) { refreshLive(live); delay(30000) } }
+    LaunchedEffect(Unit) { while (true) { refreshLive(live, livePrefs); delay(30000) } }
 
     LaunchedEffect(Unit) {
         while (true) { refresh(ui); delay(15000) }
@@ -1511,7 +1553,7 @@ private fun LivePage(live: LiveState, modifier: Modifier = Modifier) {
                 Spacer(Modifier.height(10.dp))
                 Text("Toplam bakiye", color = Muted, fontSize = 11.sp)
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text(if (live.loaded) TrMoney.format(live.tryBalance) else "—", color = White, fontSize = 40.sp,
+                    Text(if (live.loaded) TrMoney.format(if (live.equity.isNaN()) live.tryBalance else live.equity) else "—", color = White, fontSize = 40.sp,
                         fontWeight = FontWeight.Black, lineHeight = 44.sp)
                     Spacer(Modifier.width(6.dp))
                     Text("₺", color = NeonSoft, fontSize = 24.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(bottom = 5.dp))
@@ -1534,6 +1576,23 @@ private fun LivePage(live: LiveState, modifier: Modifier = Modifier) {
                 StatChip("SON TARAMA", live.lastTick.removeSuffix(" UTC").let { t ->
                     runCatching { val (h, m) = t.split(":").map { it.toInt() }; "%02d:%02d".format((h + 3) % 24, m) }.getOrDefault("—") },
                     NeonSoft, Modifier.weight(1f))
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("GÜNLÜK", "HAFTALIK", "AYLIK").forEachIndexed { i, label ->
+                    val p = live.pnl.getOrNull(i)
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(Color(0xFF0A1A30))
+                        .border(1.dp, if (p == null) Line else pnlColor(p.first).copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp, vertical = 9.dp)) {
+                        Text("$label K/Z", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Spacer(Modifier.height(3.dp))
+                        Text(if (p == null) "—" else (if (p.first > 0) "+" else "") + "%" + TrMoney.format(p.first),
+                            color = if (p == null) White else pnlColor(p.first), fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                        if (p != null) Text((if (p.second > 0) "+" else "") + TrMoney.format(p.second) + " ₺",
+                            color = Muted, fontSize = 10.sp, maxLines = 1)
+                    }
+                }
             }
         }
         item {
