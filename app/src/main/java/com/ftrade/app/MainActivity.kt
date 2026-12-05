@@ -1580,16 +1580,6 @@ private fun LivePage(live: LiveState, modifier: Modifier = Modifier) {
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatChip("POZİSYON", if (live.position.isEmpty()) "Yok" else live.position.split(" ").let { if (it.size == 1) it[0] else "${it.size} / 5" },
-                    if (live.position.isEmpty()) White else Up, Modifier.weight(1f))
-                StatChip("BUGÜN İŞLEM", "${live.tradesToday} / 10", White, Modifier.weight(1f))
-                StatChip("SON TARAMA", live.lastTick.removeSuffix(" UTC").let { t ->
-                    runCatching { val (h, m) = t.split(":").map { it.toInt() }; "%02d:%02d".format((h + 3) % 24, m) }.getOrDefault("—") },
-                    NeonSoft, Modifier.weight(1f))
-            }
-        }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("GÜNLÜK", "HAFTALIK", "AYLIK").forEachIndexed { i, label ->
                     val p = live.pnl.getOrNull(i)
                     Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(Color(0xFF0A1A30))
@@ -1630,6 +1620,16 @@ private fun LivePage(live: LiveState, modifier: Modifier = Modifier) {
                             color = White, fontSize = 13.sp, fontWeight = FontWeight.Black)
                     }
                 }
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatChip("POZİSYON", if (live.position.isEmpty()) "Yok" else live.position.split(" ").let { if (it.size == 1) it[0] else "${it.size} / 5" },
+                    if (live.position.isEmpty()) White else Up, Modifier.weight(1f))
+                StatChip("BUGÜN İŞLEM", "${live.tradesToday} / 10", White, Modifier.weight(1f))
+                StatChip("SON TARAMA", live.lastTick.removeSuffix(" UTC").let { t ->
+                    runCatching { val (h, m) = t.split(":").map { it.toInt() }; "%02d:%02d".format((h + 3) % 24, m) }.getOrDefault("—") },
+                    NeonSoft, Modifier.weight(1f))
             }
         }
         item {
