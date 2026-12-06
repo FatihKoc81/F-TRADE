@@ -239,3 +239,18 @@ def test_sell_problem_checks():
 
 async def _aw(v):
     return v
+
+
+def test_unprotected_small_coin_with_tiny_remainder_is_swept(fake, monkeypatch):
+    """EUL 2026-12-06: 0.23952 at 40 TL (9.6 TL), lot step 0.01 -> remainder 0.00952 (0.38 TL) may stay."""
+    at._SWEPT.clear()
+    fake.price = Decimal("40")
+    fake.bal["ABC"] = [Decimal("0.23952"), Decimal("0")]
+    sold = []
+    async def market_sell(symbol, qty):
+        sold.append(Decimal(qty)); fake.bal["ABC"][0] -= Decimal(qty); return {"orderId": 8}
+    monkeypatch.setattr(ex, "market_sell", market_sell)
+    res = asyncio.run(at.tick(scan_with("WAIT")))
+    assert res["action"] == "sweep"
+    assert sold[0] % Decimal("0.01") == 0 and sold[0] * 40 > Decimal("19")
+    assert fake.bal["ABC"][0] * 40 < Decimal("0.5")

@@ -29,6 +29,7 @@ TICK_SECONDS = int(os.getenv("BINANCE_TR_AUTO_TICK", "60") or 60)
 STOP_LIMIT_GAP = Decimal("0.006")      # stop-limit 0.6 % under the stop trigger so it fills
 DUST_TRY = Decimal("10")               # below this a coin balance is dust, not a position
 SWEEP_MIN_TRY = Decimal("2")           # dust worth at least this is swept (owner 2026-12-05, BNB 8 TL)
+SWEEP_LEFTOVER_TRY = Decimal("0.50")   # a remainder below one lot step worth less than this may stay behind
 SWEEP_BUY_TRY = Decimal("10.50")       # Binance TR minimum order is 10 TL (market_buy needs > 10)
 MAX_STEP_SHARE = Decimal("0.03")       # one lot step may be worth at most 3 % of the order (BNB step 0.001 ≈ 30 TL)
 _SWEPT: set = set()                    # assets tried this process: a failed sweep is not repeated
@@ -187,11 +188,12 @@ async def sweep_dust(bal, by_base, busy) -> dict | None:
         fl = _filters(meta)
         step = _d((fl.get("MARKET_LOT_SIZE") or {}).get("stepSize")) or _d((fl.get("LOT_SIZE") or {}).get("stepSize"))
         lot = fl.get("LOT_SIZE", {})
-        if step > 0 and free % step != 0:
-            continue    # the dust is not a whole lot step: no buy can ever make it sellable (BNB 0.00038)
-        target = max(free + SWEEP_BUY_TRY / price, _d(lot.get("minQty")))
+        if step > 0 and (free % step) * price > SWEEP_LEFTOVER_TRY:
+            continue    # most of the dust is below one lot step: no buy can make it sellable (BNB 0.00038 / 0.001)
+        min_qty = _d(lot.get("minQty"))
+        target = free + max(SWEEP_BUY_TRY / price, min_qty)
         if step > 0:
-            target = (target / step).to_integral_value(rounding="ROUND_CEILING") * step
+            target = (target / step).to_integral_value(rounding="ROUND_CEILING") * step + free % step
         spend = max(SWEEP_BUY_TRY, ((target - free) * price * Decimal("1.01")).quantize(Decimal("0.01")))
         if spend > Decimal("30") or free_try < spend + try_risk.RESERVE_TRY:
             continue
