@@ -74,6 +74,15 @@ async def binance_tr_status():
     return await binance_tr_preflight()
 
 
+@app.get("/binance-tr/orders/{symbol}")
+async def binance_tr_orders(symbol: str, limit: int = 20):
+    """Read-only order history of one TRY pair (who bought what, when)."""
+    from app.binance_tr import all_orders
+    data = await all_orders(symbol.upper(), -1, limit)
+    rows = data.get("list", data) if isinstance(data, dict) else data
+    return {"symbol": symbol.upper(), "items": rows}
+
+
 @app.get("/binance-tr/account")
 async def binance_tr_account_endpoint():
     return await binance_tr_account()
