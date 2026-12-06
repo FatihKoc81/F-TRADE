@@ -44,6 +44,11 @@ def initialize() -> dict:
             opened_at TEXT NOT NULL,
             closed_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS try_blocked (
+            symbol TEXT PRIMARY KEY,
+            reason TEXT,
+            blocked_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS try_closed_trades (
             trade_id TEXT PRIMARY KEY,
             day_utc TEXT NOT NULL,
@@ -163,3 +168,17 @@ def open_position_rows() -> list[dict]:
     with _connect() as conn:
         return [dict(r) for r in conn.execute(
             "SELECT * FROM try_positions WHERE status='OPEN' ORDER BY opened_at").fetchall()]
+
+
+def block_symbol(symbol: str, reason: str) -> None:
+    """A coin whose sale failed is never bought again (owner 2026-12-06)."""
+    initialize()
+    with _connect() as conn:
+        conn.execute("INSERT OR REPLACE INTO try_blocked(symbol, reason, blocked_at) VALUES (?,?,?)",
+                     (symbol, str(reason)[:300], datetime.now(timezone.utc).isoformat(timespec="seconds")))
+
+
+def blocked_symbols() -> dict:
+    initialize()
+    with _connect() as conn:
+        return {r["symbol"]: r["reason"] for r in conn.execute("SELECT symbol, reason FROM try_blocked")}
