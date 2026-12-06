@@ -30,6 +30,7 @@ STOP_LIMIT_GAP = Decimal("0.006")      # stop-limit 0.6 % under the stop trigger
 DUST_TRY = Decimal("10")               # below this a coin balance is dust, not a position
 SWEEP_MIN_TRY = Decimal("2")           # dust worth at least this is swept (owner 2026-12-05, BNB 8 TL)
 SWEEP_BUY_TRY = Decimal("10.50")       # Binance TR minimum order is 10 TL (market_buy needs > 10)
+MAX_STEP_SHARE = Decimal("0.03")       # one lot step may be worth at most 3 % of the order (BNB step 0.001 ≈ 30 TL)
 _SWEPT: set = set()                    # assets tried this process: a failed sweep is not repeated
 
 LOG: deque = deque(maxlen=60)
@@ -110,6 +111,49 @@ async def protect(symbol: str, meta: dict, qty: Decimal, entry: Decimal, stop: D
     return {"oco": res}
 
 
+def no_buy_symbols() -> set:
+    """Coins the bot never buys: those whose sale failed before, plus BINANCE_TR_NO_BUY (comma list)."""
+    manual = {x.strip().upper() for x in os.getenv("BINANCE_TR_NO_BUY", "").split(",") if x.strip()}
+    manual |= {x if "_" in x else x + "_TRY" for x in manual}
+    try:
+        return manual | set(try_store.blocked_symbols())
+    except Exception:
+        return manual
+
+
+def sell_problem(meta: dict, spend: Decimal, price: Decimal, stop: Decimal) -> str | None:
+    """Why a coin bought for `spend` TL could not be sold cleanly, or None (owner 2026-12-06:
+    "satışında sorun olan coinleri alma")."""
+    if not meta.get("spotTradingEnable", True) or str(meta.get("status", "TRADING")).upper() not in ("TRADING", "1"):
+        return "spot işlem kapalı"
+    if not meta.get("ocoEnable", False):
+        return "OCO yok"
+    if price <= 0 or spend <= 0:
+        return "fiyat yok"
+    fl = _filters(meta)
+    lot = fl.get("LOT_SIZE", {})
+    step = _d(lot.get("stepSize"))
+    mstep = _d((fl.get("MARKET_LOT_SIZE") or {}).get("stepSize"))
+    step = max(step, mstep)
+    if step > 0 and step * price > spend * MAX_STEP_SHARE:
+        return "lot adımı çok büyük (satılamayan artık kalır)"
+    qty = _floor(spend * Decimal("0.998") / price, step)
+    if qty <= 0 or qty < _d(lot.get("minQty")):
+        return "alınan miktar lot minimumunun altında"
+    minimum = max(_d((fl.get("NOTIONAL") or fl.get("MIN_NOTIONAL") or {}).get("minNotional")), Decimal("10"))
+    if stop > 0 and qty * stop * (Decimal("1") - STOP_LIMIT_GAP) < minimum:
+        return "stopta satış tutarı Binance TR minimumunun altında kalır"
+    return None
+
+
+def _block(symbol: str, reason) -> None:
+    _log("sell_problem_blocked", symbol=symbol, reason=str(reason)[:200])
+    try:
+        try_store.block_symbol(symbol, str(reason))
+    except Exception:
+        pass
+
+
 def exit_estimate(pos: dict, price: Decimal) -> Decimal:
     """Realised P/L of a position its OCO closed: target or stop-limit, whichever side the price is on,
     minus ~0.2 % fees. Exact account P/L is in equity.py; this only feeds the daily loss limit."""
@@ -162,10 +206,15 @@ async def sweep_dust(bal, by_base, busy) -> dict | None:
             if total > free:
                 break
         if total <= free:
+            _block(meta["symbol"], "toz satışı doğrulanamadı")
             _log("dust_sweep_unconfirmed", symbol=meta["symbol"])
             return {"action": "sweep_unconfirmed", "symbol": meta["symbol"]}
         qty = _floor(total, step)
-        await ex.market_sell(meta["symbol"], qty)
+        try:
+            await ex.market_sell(meta["symbol"], qty)
+        except Exception as exc:
+            _block(meta["symbol"], getattr(exc, "detail", None) or exc)
+            raise
         _log("dust_sweep_sold", symbol=meta["symbol"], qty=str(qty),
              value_try=str((qty * price).quantize(Decimal("0.01"))))
         return {"action": "sweep", "symbol": meta["symbol"], "qty": str(qty)}
@@ -235,7 +284,11 @@ async def tick(scan_fn):
                 try_store.open_position(uuid.uuid4().hex[:16], meta["symbol"], str(qty), None,
                                         entry=str(price), stop=str(stop), target=str(target))
                 positions[meta["symbol"]] = {"symbol": meta["symbol"]}
-        await protect(meta["symbol"], meta, qty, entry, stop, target)
+        try:
+            await protect(meta["symbol"], meta, qty, entry, stop, target)
+        except Exception as exc:
+            _block(meta["symbol"], getattr(exc, "detail", None) or exc)
+            raise
         protected.append(meta["symbol"])
     if protected:
         return {"action": "protect", "symbol": protected[0], "symbols": protected}
@@ -258,7 +311,21 @@ async def tick(scan_fn):
     items = [x for x in scan.get("items", [])
              if by_symbol.get(x.get("symbol"), {}).get("ocoEnable", False)]
     risk = {**try_store.snapshot(), "open_positions": len(open_symbols)}
-    plan = try_risk.make_plan(items, free_try, ex.budget_try(), risk_state=risk, exclude=open_symbols)
+    skip = set(open_symbols) | no_buy_symbols()
+    skipped = []
+    for _ in range(8):
+        plan = try_risk.make_plan(items, free_try, ex.budget_try(), risk_state=risk, exclude=skip)
+        if plan.get("status") != "proposal":
+            break
+        problem = sell_problem(by_symbol[plan["symbol"]], _d(plan["proposed_order_try"]),
+                               _d(plan.get("price_try")), _d(plan.get("stop_loss_try")))
+        if not problem:
+            break
+        _log("skip_unsellable", symbol=plan["symbol"], reason=problem)
+        skip.add(plan["symbol"])
+        skipped.append(f"{plan['symbol']} alınmadı: {problem}")
+    if plan.get("status") != "proposal" and skipped:
+        plan = {**plan, "reason": "; ".join(skipped)}
     if plan.get("status") != "proposal":
         return {"action": "hold" if open_symbols else "wait", "symbols": sorted(open_symbols), "reason": plan.get("reason"), "regime": scan.get("market_regime")}
     symbol = plan["symbol"]
@@ -285,7 +352,11 @@ async def tick(scan_fn):
     _log("bought", symbol=symbol, qty=str(got), entry=str(entry))
     lot = _filters(meta).get("LOT_SIZE", {})
     qty = _floor(got, _d(lot.get("stepSize")))
-    await protect(symbol, meta, qty, entry, _d(plan["stop_loss_try"]), _d(plan["take_profit_try"]))
+    try:
+        await protect(symbol, meta, qty, entry, _d(plan["stop_loss_try"]), _d(plan["take_profit_try"]))
+    except Exception as exc:
+        _block(symbol, getattr(exc, "detail", None) or exc)
+        raise
     return {"action": "bought", "symbol": symbol, "qty": str(got)}
 
 
@@ -335,5 +406,6 @@ async def loop(scan_fn):
 def status():
     return {"enabled": enabled(), "live_trading_enabled": ex.live_enabled(), **STATE,
             "risk": try_store.snapshot(), "position": try_store.open_position_row(),
-            "positions": try_store.open_position_rows(), "max_open_positions": try_risk.MAX_OPEN_POSITIONS,
+            "positions": try_store.open_position_rows(), "no_buy": sorted(no_buy_symbols()),
+            "max_open_positions": try_risk.MAX_OPEN_POSITIONS,
             "log": list(LOG)[-25:]}

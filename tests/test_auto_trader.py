@@ -200,3 +200,42 @@ def test_dust_that_is_not_a_whole_lot_step_is_left(fake, monkeypatch):
     fake.bal["ABC"] = [Decimal("0.38"), Decimal("0")]          # 3.8 TL, 0.08 can never be sold
     assert asyncio.run(at.tick(scan_with("WAIT")))["action"] == "wait"
     assert fake.calls == []
+
+
+def test_failed_sale_blocks_coin_forever(fake, monkeypatch):
+    async def bad_oco(*a, **k):
+        raise RuntimeError("OCO reddedildi")
+    monkeypatch.setattr(ex, "oco_sell", bad_oco)
+    with pytest.raises(RuntimeError):
+        asyncio.run(at.tick(scan_with()))
+    assert "ABC_TRY" in try_store.blocked_symbols()
+    fake.bal["ABC"] = [Decimal(0), Decimal(0)]
+    fake.bal["TRY"] = [Decimal("100"), Decimal(0)]
+    res = asyncio.run(at.tick(scan_with()))
+    assert res["action"] == "wait"
+    assert len([c for c in fake.calls if c[0] == "buy"]) == 1
+
+
+def test_coin_with_huge_lot_step_is_not_bought(fake, monkeypatch):
+    meta = {**META, "filters": [{"filterType": "LOT_SIZE", "stepSize": "1", "minQty": "1"},
+                                {"filterType": "NOTIONAL", "minNotional": "10"}]}
+    monkeypatch.setattr(ex, "symbols", lambda: _aw([meta]))
+    res = asyncio.run(at.tick(scan_with()))
+    assert res["action"] == "wait" and "alınmadı" in res["reason"]
+    assert [c for c in fake.calls if c[0] == "buy"] == []
+
+
+def test_manual_no_buy_list(fake, monkeypatch):
+    monkeypatch.setenv("BINANCE_TR_NO_BUY", "abc")
+    res = asyncio.run(at.tick(scan_with()))
+    assert res["action"] == "wait"
+    assert fake.calls == []
+
+
+def test_sell_problem_checks():
+    assert at.sell_problem(META, Decimal("18"), Decimal("10"), Decimal("9.5")) is None
+    assert "minimum" in at.sell_problem(META, Decimal("10.2"), Decimal("10"), Decimal("9"))
+
+
+async def _aw(v):
+    return v
