@@ -20,8 +20,9 @@ async def lifespan(app: FastAPI):
     # Respect the persisted user start/stop choice across server restarts.
     # FTRADE_PAPER_LOOP=false on the live Binance TR service: the paper engine scans 100 Binance pairs a
     # minute from the same IP and got it banned (HTTP 418) for the live bot's candles.
-    paper_on = os.getenv("FTRADE_PAPER_LOOP", "true").strip().lower() != "false"
-    task = asyncio.create_task(auto_loop() if paper_on else asyncio.sleep(0))
+    paper_on = _paper_on()
+    # Without the paper loop the learning engine runs on the live bot's Binance TR scans instead.
+    task = asyncio.create_task(auto_loop() if paper_on else live_learning_loop())
     live_task = asyncio.create_task(auto_trader.loop(trader_scan))
     yield
     for t in (task, live_task):
@@ -30,6 +31,62 @@ async def lifespan(app: FastAPI):
             await t
         except asyncio.CancelledError:
             pass
+
+
+def _paper_on():
+    return os.getenv("FTRADE_PAPER_LOOP", "true").strip().lower() != "false"
+
+
+LIVE_OPTIMIZER_SYMBOLS = 12
+
+
+def feed_engine(items, regime):
+    """Hand the live Binance TR scan to the learning engine / agents (no paper orders)."""
+    analyses = {x["symbol"]: x for x in items if x.get("reason") != "scan_error"}
+    engine.last_analysis = analyses
+    engine.last_votes = {name: sum(1 for a in analyses.values() if name in (a.get("strategies") or {}))
+                         for name in brain.STRATEGIES}
+    engine.last_scan_failures = [f"{x['symbol']}: {x.get('detail', '')}" for x in items
+                                 if x.get("reason") == "scan_error"]
+    engine.regime = regime or "neutral"
+    engine.store.update_state(last_cycle=time.time(), regime=engine.regime)
+
+
+async def live_optimize():
+    """Walk-forward optimizer on Binance TR TRY candles (never the global Binance API: HTTP 418)."""
+    if engine.optimizing:
+        raise HTTPException(status_code=409, detail="Optimizasyon zaten çalışıyor")
+    engine.optimizing = True
+    try:
+        symbols = sorted(engine.last_analysis, key=lambda s: engine.last_analysis[s].get("closed_candles", 0),
+                         reverse=True)[:LIVE_OPTIMIZER_SYMBOLS]
+        if not symbols:
+            raise HTTPException(status_code=409, detail="Önce canlı bot bir tarama yapmalı")
+        datasets = []
+        for symbol in symbols:
+            try:
+                rows = await binance_tr_klines(symbol, "15m", 500)
+            except Exception:
+                continue
+            now_ms = int(time.time() * 1000)
+            bars = [[r["open_time"], float(r["open"]), float(r["high"]), float(r["low"]),
+                     float(r["close"]), float(r["volume"]), r["close_time"]]
+                    for r in rows if r["close_time"] < now_ms]
+            if bars:
+                datasets.append(bars)
+        return await asyncio.to_thread(engine.optimize_on, datasets)
+    finally:
+        engine.optimizing = False
+
+
+async def live_learning_loop():
+    while True:
+        await asyncio.sleep(300)
+        if engine.last_analysis and engine.optimize_due() and not engine.optimizing:
+            try:
+                await live_optimize()
+            except Exception as exc:
+                engine.store.set_error(f"optimizer: {getattr(exc, 'detail', exc)}")
 
 
 def _binance_tr_market_type(meta):
@@ -333,6 +390,8 @@ async def trader_scan():
                             "reason": "scan_error", "detail": str(exc)[:160]}
         results = await asyncio.gather(*(inspect(meta) for meta in eligible))
         results.sort(key=lambda x: (x.get("signal") == "BUY", x.get("score", 0)), reverse=True)
+        if not _paper_on():
+            feed_engine(results, regime)
         return {
             "mode": "read_only_scan", "exchange": "Binance TR", "interval": "15m",
             "market_regime": regime, "symbols_checked": len(results),
@@ -464,7 +523,9 @@ async def learning_optimize():
     if engine.optimizing:
         raise HTTPException(status_code=409, detail="Optimizasyon zaten çalışıyor")
     try:
-        report = await engine.optimize()
+        report = await (engine.optimize() if _paper_on() else live_optimize())
+    except HTTPException:
+        raise
     except Exception as exc:
         engine.store.set_error(f"optimizer: {exc}")
         raise HTTPException(status_code=502, detail=f"Optimizasyon başarısız: {str(exc)[:240]}") from exc
@@ -478,12 +539,26 @@ async def agents_status():
     market = engine.last_analysis
     org = engine.organization()
     params = engine.store.params()
+    live = not _paper_on()
+    if live:
+        st = auto_trader.status()
+        cands = org["candidates"]
+        if not st.get("enabled"):
+            org["ceo"] = {**org["ceo"], "state": "BEKLEMEDE", "detail": "Canlı bot kapalı"}
+        elif cands:
+            org["ceo"] = {**org["ceo"], "state": "ALIM ARIYOR",
+                          "detail": f"{len(cands)} onaylı aday: " + ", ".join(c.removesuffix("TRY") for c in cands[:4])}
+        else:
+            org["ceo"] = {**org["ceo"], "state": "İZLİYOR",
+                          "detail": "Binance TR canlı bot · eşiği geçen fırsat yok; zorla işlem açılmaz"}
     # Flat list kept for app versions before 1.6.0.
     agents = [org["ceo"], *org["managers"],
               {"id": "scanner", "name": "SCANNER", "state": "WATCHING" if market else "WAITING",
                "detail": f"{len(market)} parite tarandı; {len(org['candidates'])} onaylı alım adayı"},
-              {"id": "executor", "name": "PAPER EXECUTOR", "state": "PAPER ONLY",
-               "detail": "Sanal emir; gerçek Binance emri yok"}]
+              ({"id": "executor", "name": "CANLI EXECUTOR", "state": "BINANCE TR",
+                "detail": "Gerçek emirler canlı bot tarafından (100 TL bütçe)"} if live else
+               {"id": "executor", "name": "PAPER EXECUTOR", "state": "PAPER ONLY",
+                "detail": "Sanal emir; gerçek Binance emri yok"})]
     diagnostics = {
         symbol: {
             "signal": analysis.get("signal", "WAIT"),
@@ -497,14 +572,14 @@ async def agents_status():
                                        reverse=True)[:12]
     }
     return {
-        "mode": "paper-only",
-        "live_trading_enabled": False,
+        "mode": "live-binance-tr" if live else "paper-only",
+        "live_trading_enabled": live and binance_tr_live_enabled(),
         "ceo": org["ceo"], "managers": org["managers"], "bots": org["bots"],
         "decisions": org["decisions"],
         "agents": agents,
         "candidates": org["candidates"],
         "diagnostics": diagnostics,
-        "scan_universe": 100, "scan_interval_seconds": 60,
+        "scan_universe": SCAN_PAIRS if live else 100, "scan_interval_seconds": auto_trader.TICK_SECONDS if live else 60,
         "scan_failures": engine.last_scan_failures[:20],
         "signal_policy": "CEO buys only when the weighted bot vote clears the learned threshold "
                          "(raised in weak markets), the Risk Müdürü approves size/exposure and "

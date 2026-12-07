@@ -194,6 +194,8 @@ private data class StrategyView(val name: String, val label: String, val weight:
 
 private class UiState {
     var online by mutableStateOf(false)
+    /** Learning engine / agents reachable (local server or the live bot on Render). */
+    var brainOnline by mutableStateOf(false)
     var status by mutableStateOf("Sunucuya bağlanılıyor…")
     var autoEnabled by mutableStateOf(false)
     var cash by mutableDoubleStateOf(START_BALANCE)
@@ -246,11 +248,14 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private suspend fun api(path: String, method: String = "GET"): JSONObject = withContext(Dispatchers.IO) {
-    val connection = (URL(API + path).openConnection() as HttpURLConnection).apply {
+/** Learning engine + agents: the phone's own server if it runs, else the live bot on Render. */
+private fun brainApi(ui: UiState) = if (ui.online) API else LIVE_API
+
+private suspend fun api(path: String, method: String = "GET", base: String = API): JSONObject = withContext(Dispatchers.IO) {
+    val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
         requestMethod = method
         connectTimeout = 15000
-        readTimeout = 60000
+        readTimeout = if (method == "POST") 180000 else 60000
         setRequestProperty("Accept", "application/json")
     }
     try {
@@ -386,7 +391,10 @@ private suspend fun refresh(ui: UiState) {
         ui.equity = ui.cash + ui.positionsValue
     }
 
-    if (ui.online) runCatching { api("/agents/status") }.getOrNull()?.let { agents ->
+    val brain = brainApi(ui)
+    val agentsJson = runCatching { api("/agents/status", base = brain) }.getOrNull()
+    ui.brainOnline = agentsJson != null
+    agentsJson?.let { agents ->
         ui.ceo = agents.optJSONObject("ceo")?.let { AgentView(it.optString("name"), it.optString("state"), it.optString("detail")) }
         ui.managers = agents.optJSONArray("managers").mapObjects {
             AgentView(it.optString("name"), it.optString("state"), it.optString("detail"))
@@ -397,21 +405,21 @@ private suspend fun refresh(ui: UiState) {
         }
         ui.decisions = agents.optJSONArray("decisions").mapObjects {
             DecisionView(it.optDouble("ts"), it.optString("by"), it.optString("action"),
-                it.optString("symbol").removeSuffix("USDT"), it.optString("reason"))
+                it.optString("symbol").removeSuffix("USDT").removeSuffix("TRY"), it.optString("reason"))
         }
         ui.agents = agents.optJSONArray("agents").mapObjects {
             AgentView(it.optString("name"), it.optString("state"), it.optString("detail"))
         }
         val cand = agents.optJSONArray("candidates")
-        ui.candidates = (0 until (cand?.length() ?: 0)).map { cand!!.optString(it).removeSuffix("USDT") }
+        ui.candidates = (0 until (cand?.length() ?: 0)).map { cand!!.optString(it).removeSuffix("USDT").removeSuffix("TRY") }
         val diag = agents.optJSONObject("diagnostics")
         ui.diagnostics = diag?.keys()?.asSequence()?.map { s ->
             val d = diag.optJSONObject(s) ?: JSONObject()
-            "${s.removeSuffix("USDT")}  ${fmt2(d.optDouble("score"))}/${fmt2(d.optDouble("out_of"))}  ·  ${reasonTr(d.optString("reason"))}"
+            "${s.removeSuffix("USDT").removeSuffix("TRY")}  ${fmt2(d.optDouble("score"))}/${fmt2(d.optDouble("out_of"))}  ·  ${reasonTr(d.optString("reason"))}"
         }?.toList() ?: emptyList()
     }
 
-    if (ui.online) runCatching { api("/learning/status") }.getOrNull()?.let { learning ->
+    runCatching { api("/learning/status", base = brain) }.getOrNull()?.let { learning ->
         ui.generation = learning.optInt("generation")
         ui.optimizing = learning.optBoolean("optimizing")
         learning.optJSONObject("params")?.let {
@@ -594,10 +602,10 @@ private fun FTradeScreen() {
         }
     }
 
-    fun action(path: String, after: () -> Unit = {}) {
+    fun action(path: String, base: String = API, after: () -> Unit = {}) {
         ui.busy = true; ui.actionError = ""
         scope.launch {
-            try { api(path, "POST"); after(); refresh(ui) }
+            try { api(path, "POST", base); after(); refresh(ui) }
             catch (e: Exception) { ui.actionError = e.message ?: "İşlem başarısız" }
             ui.busy = false
         }
@@ -649,7 +657,7 @@ private fun FTradeScreen() {
                         }
                     }
                     when (tab) {
-                        1 -> analysisTab(ui) { action("/learning/optimize") }
+                        1 -> analysisTab(ui) { action("/learning/optimize", brainApi(ui)) }
                         2 -> marketTab(ui) { path -> action(path) }
                         else -> summaryTab(ui, onStart, onStop) { confirmReset = true }
                     }
@@ -1346,7 +1354,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.analysisTab(ui: UiSta
             Text("Son optimizasyon", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
             Text(ui.optimizerNote, color = White, fontSize = 10.sp, lineHeight = 14.sp)
             Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = onOptimize, enabled = ui.online && !ui.busy && !ui.optimizing,
+            OutlinedButton(onClick = onOptimize, enabled = ui.brainOnline && !ui.busy && !ui.optimizing,
                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                 Text(if (ui.optimizing) "OPTİMİZE EDİLİYOR…" else "ŞİMDİ KENDİNİ OPTİMİZE ET", color = NeonSoft, fontWeight = FontWeight.Black, fontSize = 12.sp)
             }
