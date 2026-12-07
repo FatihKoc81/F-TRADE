@@ -631,7 +631,7 @@ private fun FTradeScreen() {
                 .padding(horizontal = 12.dp).padding(top = 8.dp, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Header(ui.online) { updateDialog = true; scope.launch { checkForUpdate(update, installedVersion); if (update.available && !update.downloading) startUpdate() } }
+            Header(ui.online || (live.loaded && live.error.isEmpty())) { updateDialog = true; scope.launch { checkForUpdate(update, installedVersion); if (update.available && !update.downloading) startUpdate() } }
             if (tab == 0) {
                 // Compact notices so the portfolio page keeps its fixed layout.
                 if (update.available) NoticePill("Yeni sürüm v${update.release?.version} · İNDİR VE KUR", Neon) { tab = 3; startUpdate() }
