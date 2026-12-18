@@ -9,6 +9,7 @@ from decimal import Decimal
 import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.gzip import GZipMiddleware
 from app.paper import auto_loop, engine, SYMBOLS, INTERVAL, top_volume_symbols
 from app import auto_trader, brain, equity, trade_history, try_risk, try_store
 from app.binance_tr import account as binance_tr_account, configured as binance_tr_configured, preflight as binance_tr_preflight, budget_try as binance_tr_budget, symbols as binance_tr_symbols, live_enabled as binance_tr_live_enabled, klines as binance_tr_klines, order_detail_by_client_id as binance_tr_order_detail_by_client_id, order_trades as binance_tr_order_trades
@@ -117,6 +118,8 @@ def _rank_try_markets(markets, ticker_rows):
 app = FastAPI(title="F-TRADE", version="2.1.0",
               description="Binance TR Spot integration with 100 TRY budget guard and paper trading.",
               lifespan=lifespan)
+# Render's free plan counts every byte sent out (5 GB/month, used up 2026-12-17): gzip JSON responses.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
 @app.get("/health")
