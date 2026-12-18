@@ -15,8 +15,8 @@ android {
         applicationId = "com.ftrade.terminal.v133"
         minSdk = 26
         targetSdk = 35
-        versionCode = 34
-        versionName = "1.16.0"
+        versionCode = 35
+        versionName = "1.16.1"
     }
     signingConfigs {
         create("release") {
@@ -57,5 +57,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

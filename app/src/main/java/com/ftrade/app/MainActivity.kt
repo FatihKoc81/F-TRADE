@@ -34,6 +34,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
@@ -577,10 +580,15 @@ private fun FTradeScreen() {
     val live = remember { LiveState() }
     val livePrefs = remember { context.getSharedPreferences("ftrade_live", android.content.Context.MODE_PRIVATE) }
     var updateDialog by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { while (true) { refreshLive(live, livePrefs); delay(30000) } }
+    // Poll only while the screen is visible: the keep-alive service holds the process, and these loops
+    // used to reach the Render server every 15-30 s around the clock (free bandwidth used up 2026-12-17).
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { refreshLive(live, livePrefs); delay(30000) } }
+    }
 
-    LaunchedEffect(Unit) {
-        while (true) { refresh(ui); delay(15000) }
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { refresh(ui); delay(15000) } }
     }
     LaunchedEffect(Unit) {
         while (true) { checkForUpdate(update, installedVersion); delay(30 * 60 * 1000L) }
