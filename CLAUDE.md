@@ -1,5 +1,7 @@
 # CLAUDE.md
 
+> Depo haritası (hangi iş hangi depoda; F TV ≠ F-SPEED): https://github.com/FatihKoc81/APEX/blob/main/docs/DEPO-HARITASI.md
+
 ## CLAUDE – KOTA KORUMA VE VERİMLİ ÇALIŞMA PROTOKOLÜ (sahip kararı 2026-11-27)
 
 Bundan sonra aşağıdaki kurallara kesinlikle uy:
