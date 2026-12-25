@@ -583,30 +583,66 @@ private fun FTradeScreen() {
         while (true) { refresh(ui); delay(15000) }
     }
     LaunchedEffect(Unit) {
-        while (true) { checkForUpdate(update, installedVersion); delay(30 * 60 * 1000L) }
+        if (!Updater.installedFromPlay(context)) while (true) { checkForUpdate(update, installedVersion); delay(30 * 60 * 1000L) }
+    }
+
+    val installPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val file = update.file
+        if (file != null && Updater.hasInstallPermission(context)) {
+            try {
+                Updater.install(context, file)
+                update.message = "Kurulum ekranı açıldı. Android'de Güncelle'ye dokun."
+            } catch (e: Exception) {
+                update.message = "Kurulum başlatılamadı: ${e.message ?: "hata"}"
+            }
+        } else update.message = "Android kurulum izni verilmedi. Yeniden denemek için KUR'a dokun."
+    }
+
+    fun installReady(file: java.io.File) {
+        if (!Updater.hasInstallPermission(context)) {
+            update.message = "Android'de bu kaynaktan yüklemeye izin ver ve geri dön."
+            installPermission.launch(Updater.permissionIntent(context))
+        } else {
+            Updater.install(context, file)
+            update.message = "Kurulum ekranı açıldı. Android'de Güncelle'ye dokun."
+        }
     }
 
     fun startUpdate() {
-        val release = update.release ?: return
-        // A finished download only needs the installer (e.g. after granting the install permission).
-        update.file?.takeIf { it.exists() }?.let { file ->
-            if (!Updater.needsInstallPermission(context)) Updater.install(context, file)
-            else update.message = "\"Bu kaynaktan yüklemeye izin ver\" seçeneğini açıp KUR'a tekrar bas."
+        if (update.downloading || update.userUpdate) return
+        if (Updater.installedFromPlay(context)) {
+            try { Updater.openPlay(context) }
+            catch (e: Exception) { update.message = "Google Play açılamadı." }
             return
         }
-        update.downloading = true; update.progress = 0f; update.message = ""
+        update.userUpdate = true
         scope.launch {
             try {
+                val cached = update.file?.takeIf { it.exists() }
+                if (cached != null) {
+                    installReady(cached)
+                    return@launch
+                }
+                // A manual request must finish even if the periodic check was already running.
+                while (update.checking) delay(100)
+                if (!checkForUpdate(update, installedVersion) || !update.available) {
+                    if (update.release != null && !update.available) update.message = "F-TRADE güncel."
+                    return@launch
+                }
+                val release = update.release ?: return@launch
+                update.downloading = true
+                update.progress = 0f
+                update.message = ""
                 val file = Updater.download(context, release) { update.progress = it }
                 update.file = file
-                update.message = "İndirme tamamlandı. Kurulum ekranı açılıyor…"
-                if (Updater.needsInstallPermission(context))
-                    update.message = "\"Bu kaynaktan yüklemeye izin ver\" seçeneğini açıp KUR'a tekrar bas."
-                else Updater.install(context, file)
-            } catch (e: Exception) {
-                update.message = "İndirme başarısız: ${e.message ?: "bilinmeyen hata"}"
+                installReady(file)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                update.message = "Güncelleme başarısız: ${e.message ?: "bilinmeyen hata"}"
+            } finally {
+                update.downloading = false
+                update.userUpdate = false
             }
-            update.downloading = false
         }
     }
     fun updateServer() {
@@ -662,7 +698,7 @@ private fun FTradeScreen() {
                 .padding(horizontal = 12.dp).padding(top = 8.dp, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Header(ui.online || (live.loaded && live.error.isEmpty())) { updateDialog = true; scope.launch { checkForUpdate(update, installedVersion); if (update.available && !update.downloading) startUpdate() } }
+            Header(ui.online || (live.loaded && live.error.isEmpty())) { updateDialog = true; startUpdate() }
             if (tab == 0) {
                 // Compact notices so the portfolio page keeps its fixed layout.
                 if (update.available) NoticePill("Yeni sürüm v${update.release?.version} · İNDİR VE KUR", Neon) { tab = 3; startUpdate() }
@@ -676,7 +712,7 @@ private fun FTradeScreen() {
                     if (!ui.online || ui.serverOutdated) item { ServerBanner(ui) }
                     if (tab == 3 || update.available) item {
                         UpdateCard(update, installedVersion, ui, { startUpdate() }, { updateServer() }) {
-                            scope.launch { checkForUpdate(update, installedVersion) }
+                            startUpdate()
                         }
                     }
                     when (tab) {
@@ -736,6 +772,7 @@ private class UpdateState {
     var release by mutableStateOf<Updater.Release?>(null)
     var available by mutableStateOf(false)
     var checking by mutableStateOf(false)
+    var userUpdate by mutableStateOf(false)
     var downloading by mutableStateOf(false)
     var progress by mutableFloatStateOf(0f)
     var file by mutableStateOf<java.io.File?>(null)
@@ -744,20 +781,25 @@ private class UpdateState {
     var lastCheck by mutableStateOf("")
 }
 
-private suspend fun checkForUpdate(update: UpdateState, installed: String) {
-    if (update.checking || update.downloading) return
+private suspend fun checkForUpdate(update: UpdateState, installed: String): Boolean {
+    if (update.checking || update.downloading) return false
     update.checking = true
-    try {
+    return try {
         val release = Updater.latest()
+        if (update.release != release) update.file = null
         update.release = release
         update.available = Updater.isNewer(release.version, installed)
         if (!update.available) update.file = null
         update.lastCheck = clock(System.currentTimeMillis() / 1000.0)
         if (update.message.startsWith("Kontrol")) update.message = ""
-    } catch (e: Exception) {
+        true
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (e: Exception) {
+        update.release = null
+        update.available = false
         update.message = "Kontrol edilemedi: ${e.message ?: "bağlantı hatası"}"
-    }
-    update.checking = false
+        false
+    } finally { update.checking = false }
 }
 
 @Composable
@@ -793,8 +835,8 @@ private fun UpdateCard(update: UpdateState, installed: String, ui: UiState, onDo
                 Text(if (ready) "KUR  ·  v$latest" else "İNDİR VE KUR  ·  v$latest", fontWeight = FontWeight.Black)
             }
         } else {
-            OutlinedButton(onClick = onCheck, enabled = !update.checking, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                Text(if (update.checking) "KONTROL EDİLİYOR…" else "GÜNCELLEMEYİ KONTROL ET", color = NeonSoft, fontWeight = FontWeight.Black, fontSize = 12.sp)
+            OutlinedButton(onClick = onCheck, enabled = !update.checking && !update.userUpdate, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Text(if (update.checking) "KONTROL EDİLİYOR…" else "GÜNCELLE VE KUR", color = NeonSoft, fontWeight = FontWeight.Black, fontSize = 12.sp)
             }
         }
         if (update.message.isNotBlank()) Text(update.message, color = Warn, fontSize = 10.sp, lineHeight = 14.sp)
