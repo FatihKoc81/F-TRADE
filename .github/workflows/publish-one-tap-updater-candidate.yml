@@ -1,0 +1,49 @@
+name: Publish verified updater candidate only
+on:
+  push:
+    branches: ["candidate/one-tap-update-20261225"]
+    paths: [".github/workflows/publish-one-tap-updater-candidate.yml"]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: updater-candidate-ftrade-updater-candidate-v1.16.1
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51797946697
+          name: F-TRADE-verified-signed-candidate
+          path: candidate
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Recheck APK against exact previous signing identity and verified build
+        run: |
+          set -euo pipefail
+          cd candidate
+          echo 'ffbd0c3fe6ddd32e69e0a8c93f8a01c80687a4fedc4663997eca4d8a9150ed25  F-TRADE-candidate-1.16.1.apk' | sha256sum -c
+          B="$ANDROID_HOME/build-tools/35.0.0"
+          "$B/aapt" dump badging "F-TRADE-candidate-1.16.1.apk" > package-check.txt
+          grep -F "package: name='com.ftrade.terminal.v133' versionCode='35' versionName='1.16.1'" package-check.txt
+          "$B/apksigner" verify --print-certs "F-TRADE-candidate-1.16.1.apk" > cert-check.txt
+          grep -F 'Signer #1 certificate SHA-256 digest: b8fe8f3e1ea8ca9fe72ea250ab564a6882a8d752fc179a30cd98c862bfdf34ee' cert-check.txt
+          cp "F-TRADE-candidate-1.16.1.apk" "F-TRADE-1.16.1.apk"
+      - name: Publish isolated prerelease without changing current update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG='ftrade-updater-candidate-v1.16.1'
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "Candidate already exists; refusing overwrite"; exit 1; fi
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; then echo "Candidate tag already exists; refusing reuse"; exit 1; fi
+          gh release create "$TAG" "candidate/F-TRADE-1.16.1.apk" --target 'c9d0928568cf8fabb37889f47398921011cde5ca' --prerelease --latest=false --title 'F-TRADE updater test 1.16.1' --notes 'Test adayı: tek dokunuş güncelleme, mevcut imza ve paket korunur. Android kurulum onayı gereklidir. Normal sürüm ve mevcut güncelleme kanalı değiştirilmedi. SHA-256: ffbd0c3fe6ddd32e69e0a8c93f8a01c80687a4fedc4663997eca4d8a9150ed25'
+          gh release view "$TAG" --json tagName,isPrerelease,isDraft,assets,url
