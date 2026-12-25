@@ -1,0 +1,43 @@
+name: Publish pinned F-TRADE Test only
+on:
+  push:
+    branches: [ publish/ftrade-test-36 ]
+    paths: [ '.github/workflows/publish-ftrade-test-36.yml' ]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: ftrade-permanent-test-only
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: FatihKoc81/F-TRADE
+    steps:
+      - name: Verify exact candidate, publish isolated prerelease
+        run: |
+          set -euo pipefail
+          candidate=c267dc83c891e071e42626f578f4dec0341c93c3
+          tag=ftrade-test-v1.16.2
+          apk=F-TRADE-1.16.2-Test.apk
+          sha=62e90430586f469ab9820478d5b0bfb617535b6101fbfbcd759004188a3b7842
+          normal="$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)"
+          [[ "$(gh api repos/$GH_REPO/actions/artifacts/17859923517 --jq '.workflow_run.head_sha')" == "$candidate" ]]
+          if gh release view "$tag" >/dev/null 2>&1; then echo "Release already exists"; exit 1; fi
+          [[ "$(curl -sS -o /dev/null -w '%{http_code}' "https://api.github.com/repos/$GH_REPO/git/ref/tags/$tag")" == 404 ]]
+          gh api repos/$GH_REPO/actions/artifacts/17859923517/zip > build.zip
+          echo 'b3c8f384ccaf0bac2c28daafbd2bce023078367c0b51a3bf0ad6d0bcaa026821  build.zip' | sha256sum -c -
+          unzip -q build.zip -d build; cd build
+          echo "$sha  $apk" | sha256sum -c -
+          sdk="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)"
+          "$sdk/apksigner" verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: b8fe8f3e1ea8ca9fe72ea250ab564a6882a8d752fc179a30cd98c862bfdf34ee'
+          "$sdk/aapt" dump badging "$apk" > check.txt
+          grep -F "package: name='com.ftrade.terminal.v133' versionCode='36' versionName='1.16.2'" check.txt
+          grep -F "application-label:'F-TRADE Test'" check.txt
+          gh release create "$tag" "$apk" --target "$candidate" --title "F-TRADE 1.16.2 Test APK" --notes "Permanent Test update channel and existing installed APK signing identity. Normal release and backend/trading functionality kept unchanged." --prerelease --latest=false
+          curl -fsSL --retry 3 "https://github.com/$GH_REPO/releases/download/$tag/$apk" -o public.apk
+          echo "$sha  public.apk" | sha256sum -c -
+          [[ "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" == "$normal" ]]
