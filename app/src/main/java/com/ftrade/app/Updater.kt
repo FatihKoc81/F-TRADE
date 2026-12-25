@@ -1,11 +1,6 @@
 package com.ftrade.app
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -21,7 +16,7 @@ import java.net.URL
 object Updater {
     private const val LATEST = "https://api.github.com/repos/FatihKoc81/F-TRADE/releases/latest"
 
-    data class Release(val version: String, val apkUrl: String, val sizeBytes: Long, val notes: String)
+    data class Release(val version: String, val apkUrl: String, val sizeBytes: Long, val notes: String, val digest: String?)
 
     fun installedVersion(context: Context): String =
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0"
@@ -39,7 +34,9 @@ object Updater {
     suspend fun latest(): Release = withContext(Dispatchers.IO) {
         val connection = (URL(LATEST).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15000; readTimeout = 20000
+            instanceFollowRedirects = false
             setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "F-TRADE-Android")
         }
         try {
             when (connection.responseCode) {
@@ -48,70 +45,31 @@ object Updater {
                 else -> error("GitHub HTTP ${connection.responseCode}")
             }
             val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+            check(!json.optBoolean("draft") && !json.optBoolean("prerelease")) { "Kararlı sürüm yok" }
+            val tag = json.optString("tag_name")
+            check(tag.matches(Regex("v[0-9]+\\.[0-9]+\\.[0-9]+"))) { "Sürüm etiketi geçersiz" }
+            val version = tag.removePrefix("v")
+            val name = "F-TRADE-$version.apk"
             val assets = json.optJSONArray("assets")
             val apk = (0 until (assets?.length() ?: 0)).map { assets!!.getJSONObject(it) }
-                .firstOrNull { it.optString("name").endsWith(".apk") }
-                ?: error("Sürümde APK dosyası bulunamadı")
-            Release(json.optString("tag_name").removePrefix("v"), apk.optString("browser_download_url"),
-                apk.optLong("size"), json.optString("body"))
+                .singleOrNull { it.optString("name") == name && UpdatePolicy.assetUrl(tag, name, it.optString("browser_download_url"))
+                    && UpdatePolicy.safeSize(it.optLong("size")) }
+                ?: error("Sürümde uyumlu APK dosyası bulunamadı")
+            Release(version, apk.optString("browser_download_url"), apk.optLong("size"), json.optString("body"),
+                apk.optString("digest").takeUnless { apk.isNull("digest") || it.isBlank() })
         } finally {
             connection.disconnect()
         }
     }
 
-    /** Downloads the APK into the app cache, reporting progress 0..1 (or -1 when size is unknown). */
+    /** Downloads and verifies a release APK before Android displays its own installer. */
     suspend fun download(context: Context, release: Release, onProgress: (Float) -> Unit): File =
-        withContext(Dispatchers.IO) {
-            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-            dir.listFiles()?.forEach { it.delete() }
-            val target = File(dir, "F-TRADE-${release.version}.apk")
-            val partial = File(dir, target.name + ".part")
-            val connection = (URL(release.apkUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20000; readTimeout = 60000; instanceFollowRedirects = true
-            }
-            try {
-                if (connection.responseCode !in 200..299) error("İndirme HTTP ${connection.responseCode}")
-                val total = connection.contentLengthLong.takeIf { it > 0 } ?: release.sizeBytes
-                var done = 0L
-                var lastReported = -1
-                connection.inputStream.use { input ->
-                    partial.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                            done += read
-                            val percent = if (total > 0) (done * 100 / total).toInt() else -1
-                            if (percent != lastReported) {
-                                lastReported = percent
-                                withContext(Dispatchers.Main) { onProgress(if (total > 0) percent / 100f else -1f) }
-                            }
-                        }
-                    }
-                }
-                if (total > 0 && done != total) error("İndirme yarım kaldı ($done/$total bayt)")
-                if (!partial.renameTo(target)) error("APK kaydedilemedi")
-                target
-            } finally {
-                connection.disconnect()
-            }
-        }
+        UpdatePolicy.download(context, "v${release.version}", "F-TRADE-${release.version}.apk",
+            release.apkUrl, release.sizeBytes, release.digest, null, release.version, onProgress)
 
-    /** True when the system needs the "install unknown apps" permission first (settings were opened). */
-    fun needsInstallPermission(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-            context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            return true
-        }
-        return false
-    }
-
-    fun install(context: Context, apk: File) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", apk)
-        context.startActivity(Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
+    fun installedFromPlay(context: Context) = UpdatePolicy.installedFromPlay(context)
+    fun openPlay(context: Context) = UpdatePolicy.openPlay(context)
+    fun hasInstallPermission(context: Context) = UpdatePolicy.hasInstallPermission(context)
+    fun permissionIntent(context: Context) = UpdatePolicy.permissionIntent(context)
+    fun install(context: Context, apk: File) = UpdatePolicy.install(context, apk)
 }
