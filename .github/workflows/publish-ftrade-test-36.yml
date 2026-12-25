@@ -25,9 +25,10 @@ jobs:
           apk=F-TRADE-1.16.2-Test.apk
           sha=62e90430586f469ab9820478d5b0bfb617535b6101fbfbcd759004188a3b7842
           normal="$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)"
-          [[ "$(gh api repos/$GH_REPO/actions/artifacts/17859923517 --jq '.workflow_run.head_sha')" == "$candidate" ]]
+          head="$(gh api repos/$GH_REPO/actions/artifacts/17859923517 --jq '.workflow_run.head_sha')"; echo "Artifact head=$head"; [[ "$head" == "$candidate" ]]
           if gh release view "$tag" >/dev/null 2>&1; then echo "Release already exists"; exit 1; fi
-          [[ "$(curl -sS -o /dev/null -w '%{http_code}' "https://api.github.com/repos/$GH_REPO/git/ref/tags/$tag")" == 404 ]]
+          if gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2> tag-error.txt; then echo "Tag already exists"; exit 1; fi
+          grep -F "HTTP 404" tag-error.txt || { cat tag-error.txt; exit 1; }
           gh api repos/$GH_REPO/actions/artifacts/17859923517/zip > build.zip
           echo 'b3c8f384ccaf0bac2c28daafbd2bce023078367c0b51a3bf0ad6d0bcaa026821  build.zip' | sha256sum -c -
           unzip -q build.zip -d build; cd build
