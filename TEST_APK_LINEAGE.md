@@ -1,0 +1,2 @@
+# F-TRADE permanent Test APK
+Preserve installed APK identity `com.ftrade.terminal.v133` and original signer SHA-256 `b8fe8f3e1ea8ca9fe72ea250ab564a6882a8d752fc179a30cd98c862bfdf34ee`; only `ftrade-test-v<versionName>` prereleases with `F-TRADE-<versionName>-Test.apk`. Launcher uses F-TRADE Test. Monotonically increase versionCode and retain stable key. No Play / main release, live backend, trading strategy or account changes. Future separate Play package if needed must not collide with this identity.

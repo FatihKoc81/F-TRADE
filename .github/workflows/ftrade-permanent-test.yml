@@ -1,0 +1,54 @@
+name: F-TRADE permanent Test APK
+on:
+  push:
+    branches: ["test/ftrade-android"]
+    paths: [".github/workflows/ftrade-permanent-test.yml", "app/**"]
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Build candidate using existing signing identity
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          test -n "$ANDROID_KEYSTORE_BASE64" && test -n "$ANDROID_KEYSTORE_PASSWORD" && test -n "$ANDROID_KEY_ALIAS" && test -n "$ANDROID_KEY_PASSWORD" || { echo 'Existing signing configuration unavailable'; exit 1; }
+          gradle --no-daemon testDebugUnitTest assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk F-TRADE-1.16.2-Test.apk
+      - name: Verify exact published signing identity and monotonic package version
+        run: |
+          set -euo pipefail
+          B="$ANDROID_HOME/build-tools/35.0.0"
+          "$B/aapt" dump badging "F-TRADE-1.16.2-Test.apk" > badging.txt
+          grep -F "package: name='com.ftrade.terminal.v133' versionCode='36' versionName='1.16.2'" badging.txt
+          grep -F "application-label:'F-TRADE Test'" badging.txt
+          "$B/apksigner" verify --print-certs "F-TRADE-1.16.2-Test.apk" > signing.txt
+          grep -F 'Signer #1 certificate SHA-256 digest: b8fe8f3e1ea8ca9fe72ea250ab564a6882a8d752fc179a30cd98c862bfdf34ee' signing.txt
+          sha256sum "F-TRADE-1.16.2-Test.apk" > sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: F-TRADE-Permanent-Test
+          path: |
+            F-TRADE-1.16.2-Test.apk
+            badging.txt
+            signing.txt
+            sha256.txt
+          retention-days: 3

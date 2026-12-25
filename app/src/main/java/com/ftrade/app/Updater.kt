@@ -14,7 +14,7 @@ import java.net.URL
  * Android only installs it when it is signed with the same key as the installed app.
  */
 object Updater {
-    private const val LATEST = "https://api.github.com/repos/FatihKoc81/F-TRADE/releases/latest"
+    private const val LATEST = "https://api.github.com/repos/FatihKoc81/F-TRADE/releases?per_page=100"
 
     data class Release(val version: String, val apkUrl: String, val sizeBytes: Long, val notes: String, val digest: String?)
 
@@ -44,19 +44,25 @@ object Updater {
                 404 -> error("Henüz yayınlanmış sürüm yok")
                 else -> error("GitHub HTTP ${connection.responseCode}")
             }
-            val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-            check(!json.optBoolean("draft") && !json.optBoolean("prerelease")) { "Kararlı sürüm yok" }
-            val tag = json.optString("tag_name")
-            check(tag.matches(Regex("v[0-9]+\\.[0-9]+\\.[0-9]+"))) { "Sürüm etiketi geçersiz" }
-            val version = tag.removePrefix("v")
-            val name = "F-TRADE-$version.apk"
-            val assets = json.optJSONArray("assets")
-            val apk = (0 until (assets?.length() ?: 0)).map { assets!!.getJSONObject(it) }
-                .singleOrNull { it.optString("name") == name && UpdatePolicy.assetUrl(tag, name, it.optString("browser_download_url"))
-                    && UpdatePolicy.safeSize(it.optLong("size")) }
-                ?: error("Sürümde uyumlu APK dosyası bulunamadı")
-            Release(version, apk.optString("browser_download_url"), apk.optLong("size"), json.optString("body"),
-                apk.optString("digest").takeUnless { apk.isNull("digest") || it.isBlank() })
+            val releases = org.json.JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
+            var best: Release? = null
+            for (i in 0 until releases.length()) {
+                val json = releases.optJSONObject(i) ?: continue
+                if (json.optBoolean("draft") || !json.optBoolean("prerelease")) continue
+                val tag = json.optString("tag_name")
+                if (!tag.matches(Regex("ftrade-test-v[0-9]+\\.[0-9]+\\.[0-9]+"))) continue
+                val version = tag.removePrefix("ftrade-test-v")
+                val name = "F-TRADE-$version-Test.apk"
+                val assets = json.optJSONArray("assets") ?: continue
+                val apk = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
+                    .singleOrNull { it.optString("name") == name && UpdatePolicy.assetUrl(tag, name, it.optString("browser_download_url"))
+                        && UpdatePolicy.safeSize(it.optLong("size")) } ?: continue
+                val candidate = Release(version, apk.optString("browser_download_url"), apk.optLong("size"), json.optString("body"),
+                    apk.optString("digest").takeUnless { apk.isNull("digest") || it.isBlank() })
+                if (best == null || isNewer(version, best.version)) best = candidate
+            }
+            best ?: error("Henüz Test APK sürümü yok")
+
         } finally {
             connection.disconnect()
         }
@@ -64,7 +70,7 @@ object Updater {
 
     /** Downloads and verifies a release APK before Android displays its own installer. */
     suspend fun download(context: Context, release: Release, onProgress: (Float) -> Unit): File =
-        UpdatePolicy.download(context, "v${release.version}", "F-TRADE-${release.version}.apk",
+        UpdatePolicy.download(context, "ftrade-test-v${release.version}", "F-TRADE-${release.version}-Test.apk",
             release.apkUrl, release.sizeBytes, release.digest, null, release.version, onProgress)
 
     fun installedFromPlay(context: Context) = UpdatePolicy.installedFromPlay(context)

@@ -6,8 +6,8 @@ import java.net.URL
 
 class UpdatePolicyTest {
     @Test fun onlyExpectedReleaseAsset() {
-        val tag = "v1.16.1"
-        val asset = "F-TRADE-1.16.1.apk"
+        val tag = "ftrade-test-v1.16.2"
+        val asset = "F-TRADE-1.16.2-Test.apk"
         val expected = "https://github.com/FatihKoc81/F-TRADE/releases/download/$tag/$asset"
         assertTrue(UpdatePolicy.assetUrl(tag, asset, expected))
         assertFalse(UpdatePolicy.assetUrl(tag, asset, expected.replace("github.com", "evil.example")))
