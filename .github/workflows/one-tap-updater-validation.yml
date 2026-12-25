@@ -1,0 +1,26 @@
+name: One-tap updater candidate validation
+on:
+  push:
+    branches: ["candidate/one-tap-update-20261225"]
+    paths: [".github/workflows/one-tap-updater-validation.yml"]
+permissions:
+  contents: read
+jobs:
+  updater:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - run: gradle --no-daemon :app:compileDebugKotlin :app:testDebugUnitTest --tests '*UpdatePolicyTest'
