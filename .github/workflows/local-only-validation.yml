@@ -7,7 +7,7 @@ permissions:
 jobs:
   android-debug:
     name: Compile debug APK and run offline UI
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -29,7 +29,7 @@ jobs:
       - name: Prepare Android virtual device
         run: |
           sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          sdkmanager_path="$(command -v sdkmanager || find "$sdk_root/cmdline-tools" -type f -name sdkmanager -print 2>/dev/null | sort -V | tail -1)"
+          sdkmanager_path="$(command -v sdkmanager || find "$sdk_root/cmdline-tools" -type f -name sdkmanager -print 2>/dev/null | sort -V | tail -1 || true)"
           if [ -z "$sdkmanager_path" ]; then
             echo "Android command-line tools not available; installing official SDK tools."
             python - <<'PY'
@@ -63,9 +63,41 @@ jobs:
           echo "$sdk_root/emulator" >> "$GITHUB_PATH"
           "$sdkmanager_path" --sdk_root="$sdk_root" "platform-tools" "emulator" "system-images;android-30;google_apis;x86_64"
           echo no | "$tools_bin/avdmanager" create avd --force --name ftrade-local-test --package 'system-images;android-30;google_apis;x86_64'
-          nohup emulator -avd ftrade-local-test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -no-metrics > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          timeout 300 adb wait-for-device
-          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
+          emulator -accel-check
+          adb start-server
+          nohup emulator -avd ftrade-local-test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on -verbose > "$RUNNER_TEMP/emulator.log" 2>&1 </dev/null &
+          emulator_pid=$!
+          ready=false
+          for i in $(seq 1 100); do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then
+              tail -n 120 "$RUNNER_TEMP/emulator.log"
+              exit 1
+            fi
+            if adb devices | grep -q '^emulator-[0-9].*device
+      - name: Launch exact APK with network disabled and check offline/loopback screens
+        run: |
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell cmd connectivity airplane-mode enable
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          python scripts/validate-local-android.py
+      - name: Emulator cleanup
+        if: always()
+        run: adb emu kill || true
+ && [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; then
+              ready=true
+              break
+            fi
+            sleep 3
+          done
+          if [ "$ready" != true ]; then
+            adb devices
+            tail -n 120 "$RUNNER_TEMP/emulator.log"
+            exit 1
+          fi
           adb shell input keyevent 82
       - name: Launch exact APK with network disabled and check offline/loopback screens
         run: |
