@@ -1,7 +1,7 @@
 """Binance TR Spot adapter with hard TRY budget guards.
 
-No withdrawals or transfers are implemented. Live order submission remains disabled
-unless explicitly enabled in the server environment after API-key setup and testing.
+No withdrawals or transfers are implemented. Live order submission is disabled
+in the local-only branch; read-only market/history functions remain available.
 """
 import hashlib
 import hmac
@@ -24,7 +24,8 @@ def configured() -> bool:
 
 
 def live_enabled() -> bool:
-    return os.getenv("BINANCE_TR_LIVE_TRADING", "false").strip().lower() == "true"
+    # Fail closed even if obsolete environment flags have been retained.
+    return False
 
 
 def budget_try() -> Decimal:
@@ -215,8 +216,8 @@ async def public_get(urls, params=None, timeout=15):
     raise RuntimeError("; ".join(errors))
 
 
-# Last good candles per (symbol, interval). During a Binance IP ban (Render's shared IP gets banned
-# by other tenants' traffic) the cached history is extended with www.binance.tr agg-trades, which
+# Last good candles per (symbol, interval). During a Binance IP ban,
+# the cached history is extended with www.binance.tr agg-trades, which
 # carry the same MAIN-market prices and are not on the banned hosts.
 _KCACHE: dict = {}
 _IV_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000}

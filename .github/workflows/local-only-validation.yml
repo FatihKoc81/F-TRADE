@@ -1,0 +1,49 @@
+name: F-TRADE local-only validation
+on:
+  push:
+    branches: ["chatgpt/f-trade-render-kaldir"]
+permissions:
+  contents: read
+jobs:
+  android-debug:
+    name: Compile debug APK and run offline UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Compile unsigned-for-release debug validation
+        run: gradle --no-daemon assembleDebug
+      - name: Enable emulator acceleration
+        run: |
+          test -e /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare Android virtual device
+        run: |
+          sdkmanager "platform-tools" "emulator" "system-images;android-30;google_apis;x86_64"
+          echo no | avdmanager create avd --force --name ftrade-local-test --package 'system-images;android-30;google_apis;x86_64'
+          nohup emulator -avd ftrade-local-test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -no-metrics > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
+          adb shell input keyevent 82
+      - name: Launch exact APK with network disabled and check offline/loopback screens
+        run: |
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell cmd connectivity airplane-mode enable
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          python scripts/validate-local-android.py
+      - name: Emulator cleanup
+        if: always()
+        run: adb emu kill || true

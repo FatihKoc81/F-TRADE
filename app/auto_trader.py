@@ -1,14 +1,7 @@
-"""Binance TR automatic Spot trader (owner decision 2026-12-03: real money, 100 TL account).
+"""Legacy Binance TR trader implementation retained for offline unit tests.
 
-Hard limits (all fail closed):
-- runs only when BINANCE_TR_LIVE_TRADING=true AND BINANCE_TR_AUTO=true;
-- TRY pairs only, total budget <= 100 TL, 10 TL reserve, up to 5 coins at once (18 TL each), <= 10 entries a day,
-  stop for the day after 3 TL realised loss (try_risk / try_store);
-- every entry is protected on the exchange by an OCO (take profit + stop-limit), so a restart or a
-  Render spin-down never leaves a position unprotected for long; a held coin without an OCO is
-  protected (or sold if already below its stop) on the next tick;
-- fills are read from balance deltas (exchange truth), never assumed;
-- no withdrawals, transfers or non-TRY pairs.
+This branch does not start the live trader. Historical limits and exchange order
+guards remain in the implementation; existing exchange orders are not changed.
 """
 from __future__ import annotations
 
@@ -19,8 +12,6 @@ import uuid
 from collections import deque
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_DOWN
-
-import httpx
 
 from app import binance_tr as ex
 from app import equity, try_risk, try_store
@@ -39,7 +30,8 @@ STATE = {"running": False, "last_tick": None, "last_error": None, "ticks": 0}
 
 
 def enabled() -> bool:
-    return ex.live_enabled() and os.getenv("BINANCE_TR_AUTO", "false").strip().lower() == "true"
+    # The former remote trader is not migrated to the local phone.
+    return False
 
 
 def _log(event: str, **data):
@@ -362,28 +354,13 @@ async def tick(scan_fn):
     return {"action": "bought", "symbol": symbol, "qty": str(got)}
 
 
-async def _keepalive():
-    url = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
-    if not url:
-        return
-    try:
-        async with httpx.AsyncClient(timeout=10) as c:
-            await c.get(url + "/health")
-    except Exception:
-        pass
-
-
 async def loop(scan_fn):
-    """Background task started with the app; idles unless enabled()."""
-    last_ping = 0.0
+    """Legacy loop retained for isolated tests only; production lifespan does not start it."""
     last_equity = 0.0
     while True:
         try:
             if enabled():
                 STATE["running"] = True
-                if time.time() - last_ping > 240:   # Render free tier sleeps after 15 min without traffic
-                    last_ping = time.time()
-                    await _keepalive()
                 res = await tick(scan_fn)
                 STATE["ticks"] += 1
                 STATE["last_tick"] = {"t": datetime.now(timezone.utc).isoformat(timespec="seconds"), **res}

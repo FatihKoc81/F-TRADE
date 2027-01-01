@@ -1,6 +1,6 @@
 """Real-account trade list: which coin, how much bought at what price, sold at what price, P/L.
 
-Built from Binance TR order history (survives Render disk wipes); buys and sells of one pair
+Built from read-only Binance TR order history; buys and sells of one pair
 are matched FIFO. Unsold lots are listed as open with the current price.
 """
 from __future__ import annotations

@@ -18,17 +18,17 @@ from app.binance_tr import account as binance_tr_account, configured as binance_
 async def lifespan(app: FastAPI):
     try_store.initialize()
     # Respect the persisted user start/stop choice across server restarts.
-    # FTRADE_PAPER_LOOP=false on the live Binance TR service: the paper engine scans 100 Binance pairs a
-    # minute from the same IP and got it banned (HTTP 418) for the live bot's candles.
+    # FTRADE_PAPER_LOOP=false is an optional read-only analysis mode; it never starts live execution.
     paper_on = _paper_on()
-    # Without the paper loop the learning engine runs on the live bot's Binance TR scans instead.
+    # Without the paper loop, learning uses previously obtained read-only Binance TR scans.
     task = asyncio.create_task(auto_loop() if paper_on else live_learning_loop())
-    live_task = asyncio.create_task(auto_trader.loop(trader_scan))
-    yield
-    for t in (task, live_task):
-        t.cancel()
+    # Do not start the former hosted real-money execution loop on the phone.
+    try:
+        yield
+    finally:
+        task.cancel()
         try:
-            await t
+            await task
         except asyncio.CancelledError:
             pass
 
@@ -115,7 +115,7 @@ def _rank_try_markets(markets, ticker_rows):
 
 
 app = FastAPI(title="F-TRADE", version="2.1.0",
-              description="Binance TR Spot integration with 100 TRY budget guard and paper trading.",
+              description="Local paper trading and read-only Binance TR analysis; real execution disabled.",
               lifespan=lifespan)
 
 
@@ -561,8 +561,8 @@ async def agents_status():
     agents = [org["ceo"], *org["managers"],
               {"id": "scanner", "name": "SCANNER", "state": "WATCHING" if market else "WAITING",
                "detail": f"{len(market)} parite tarandı; {len(org['candidates'])} onaylı alım adayı"},
-              ({"id": "executor", "name": "CANLI EXECUTOR", "state": "BINANCE TR",
-                "detail": "Gerçek emirler canlı bot tarafından (100 TL bütçe)"} if live else
+              ({"id": "executor", "name": "CANLI EXECUTOR", "state": "KAPALI",
+                "detail": "Gerçek emirler kapalı; yalnız salt okunur analiz"} if live else
                {"id": "executor", "name": "PAPER EXECUTOR", "state": "PAPER ONLY",
                 "detail": "Sanal emir; gerçek Binance emri yok"})]
     diagnostics = {

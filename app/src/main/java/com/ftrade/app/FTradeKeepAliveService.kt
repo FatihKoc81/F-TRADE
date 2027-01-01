@@ -58,6 +58,7 @@ class FTradeKeepAliveService : Service() {
 
     private suspend fun request(path: String): String = withContext(Dispatchers.IO) {
         val connection = (URL("http://127.0.0.1:8000" + path).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             connectTimeout = 20000
             readTimeout = 20000
             requestMethod = "GET"

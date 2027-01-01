@@ -60,133 +60,6 @@ import kotlin.math.abs
 
 private const val API = "http://127.0.0.1:8000"
 private const val START_BALANCE = 1000.0
-/** Real-money bot on Render (Binance TR, 100 TRY budget). Read-only from the app. */
-private const val LIVE_API = "https://f-trade-binance-tr-test.onrender.com"
-
-private class LiveState {
-    var loaded by mutableStateOf(false)
-    var error by mutableStateOf("")
-    var tryBalance by mutableStateOf(0.0)
-    var coins by mutableStateOf("")
-    var running by mutableStateOf(false)
-    var live by mutableStateOf(false)
-    var status by mutableStateOf("")
-    var position by mutableStateOf("")
-    var tradesToday by mutableStateOf(0)
-    var lastTick by mutableStateOf("")
-    var balances by mutableStateOf<List<Pair<String, Double>>>(emptyList())
-    var log by mutableStateOf<List<String>>(emptyList())
-    var budget by mutableStateOf("")
-    /** day / week / month: (percent, TL) or null when there is no history yet. */
-    var pnl by mutableStateOf<List<Pair<Double, Double>?>>(listOf(null, null, null))
-    var equity by mutableStateOf(Double.NaN)
-    var holdings by mutableStateOf<List<HoldingView>>(emptyList())
-    var trades by mutableStateOf<List<LiveTrade>>(emptyList())
-    var realized by mutableStateOf(Double.NaN)
-}
-
-/** One real-account round trip (open = not sold yet; sell price is then the current price). */
-private data class LiveTrade(val symbol: String, val qty: Double, val buy: Double, val sell: Double?,
-                             val pnl: Double?, val pct: Double?, val ts: Double, val open: Boolean)
-
-private fun parseLiveTrades(res: JSONObject, live: LiveState) {
-    live.trades = res.optJSONArray("trades").mapObjects {
-        LiveTrade(it.optString("symbol"), it.optDouble("qty"), it.optDouble("buy_price"),
-            it.optDoubleOrNull("sell_price"), it.optDoubleOrNull("pnl_try"), it.optDoubleOrNull("pnl_pct"),
-            if (it.isNull("sell_ts")) it.optDouble("buy_ts") else it.optDouble("sell_ts"), it.optBoolean("open"))
-    }
-    live.realized = res.optDouble("realized_pnl_try", Double.NaN)
-}
-
-private suspend fun refreshTrades(live: LiveState, prefs: android.content.SharedPreferences) {
-    val raw = runCatching { getUrl("$LIVE_API/trader/trades") }.getOrNull()
-    val res = raw?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { it.has("trades") }
-    if (res != null) prefs.edit().putString("live_trades", raw).apply()
-    (res ?: runCatching { JSONObject(prefs.getString("live_trades", "{}")!!) }.getOrNull())?.let { parseLiveTrades(it, live) }
-}
-
-/** One balance of the real account: amount, last TRY price and value (null when there is no TRY pair). */
-private data class HoldingView(val asset: String, val qty: Double, val price: Double?, val value: Double?, val locked: Boolean)
-
-private val TrZone = java.util.TimeZone.getTimeZone("GMT+03:00")
-
-/** Period P&L from value snapshots (ts seconds → TL); same rule as the server's equity.periods. */
-private fun pnlPeriods(points: List<Pair<Long, Double>>, current: Double, nowMs: Long): List<Pair<Double, Double>?> {
-    val pts = points.filter { it.second > 0 }.sortedBy { it.first }
-    val cal = java.util.Calendar.getInstance(TrZone).apply {
-        timeInMillis = nowMs; set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
-        set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
-    }
-    val day = cal.timeInMillis / 1000
-    val week = day - ((cal.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7) * 86400L
-    val month = day - (cal.get(java.util.Calendar.DAY_OF_MONTH) - 1) * 86400L
-    return listOf(day, week, month).map { start ->
-        val base = pts.firstOrNull { it.first >= start } ?: pts.lastOrNull()
-        base?.let { (current - it.second) / it.second * 100 to (current - it.second) }
-    }
-}
-
-private suspend fun refreshPnl(live: LiveState, prefs: android.content.SharedPreferences) {
-    val res = JSONObject(getUrl("$LIVE_API/trader/pnl"))
-    val eq = res.optString("equity_try").toDoubleOrNull() ?: return
-    // Render's disk is wiped on deploys: keep the history on the phone too (one value per 15 min).
-    val merged = sortedMapOf<Long, Double>()
-    runCatching { JSONArray(prefs.getString("pnl_snaps", "[]")) }.getOrNull()?.let { a ->
-        for (i in 0 until a.length()) a.optJSONArray(i)?.let { merged[it.optLong(0) / 900 * 900] = it.optDouble(1) }
-    }
-    res.optJSONArray("snapshots")?.let { a ->
-        for (i in 0 until a.length()) a.optJSONArray(i)?.let { merged.putIfAbsent(it.optLong(0) / 900 * 900, it.optDouble(1)) }
-    }
-    val now = System.currentTimeMillis()
-    merged.putIfAbsent(now / 1000 / 900 * 900, eq)
-    val keep = merged.filterKeys { it > now / 1000 - 40 * 86400L }
-    prefs.edit().putString("pnl_snaps", JSONArray(keep.map { JSONArray().put(it.key).put(it.value) }).toString()).apply()
-    live.pnl = pnlPeriods(keep.map { it.key to it.value }, eq, now)
-    live.holdings = res.optJSONArray("holdings").mapObjects {
-        HoldingView(it.optString("asset"), it.optString("quantity").toDoubleOrNull() ?: 0.0,
-            it.optString("price_try").toDoubleOrNull(), it.optString("value_try").toDoubleOrNull(),
-            (it.optString("locked").toDoubleOrNull() ?: 0.0) > 0)
-    }
-    live.equity = eq
-}
-
-private suspend fun refreshLive(live: LiveState, prefs: android.content.SharedPreferences) {
-    runCatching { refreshPnl(live, prefs) }
-    runCatching { refreshTrades(live, prefs) }
-    try {
-        val st = JSONObject(getUrl("$LIVE_API/trader/auto/status"))
-        live.running = st.optBoolean("running") && st.optBoolean("enabled")
-        live.live = st.optBoolean("live_trading_enabled")
-        val tick = st.optJSONObject("last_tick")
-        live.status = tick?.optString("reason").orEmpty()
-        live.lastTick = tick?.optString("t").orEmpty().let { if (it.length >= 16) it.substring(11, 16) + " UTC" else it }
-        live.tradesToday = st.optJSONObject("risk")?.optInt("trades_today") ?: 0
-        val lg = st.optJSONArray("log")
-        live.log = if (lg == null) emptyList() else (lg.length() - 1 downTo maxOf(0, lg.length() - 6)).map { i ->
-            val e = lg.getJSONObject(i); val t = e.optString("t")
-            val hm = runCatching { val h = t.substring(11, 13).toInt(); "%02d:%s".format((h + 3) % 24, t.substring(14, 16)) }.getOrDefault("")
-            hm + "|" + e.optString("event") + "|" + e.optString("detail").ifEmpty { e.optString("symbol") }
-        }
-        val ps = st.optJSONArray("positions")
-        live.position = if (ps != null) (0 until ps.length()).joinToString(" ") { ps.getJSONObject(it).optString("symbol").substringBefore("_") }
-            else st.optJSONObject("position")?.optString("symbol")?.substringBefore("_").orEmpty()
-        val acc = JSONObject(getUrl("$LIVE_API/binance-tr/account"))
-        val bal = acc.optJSONArray("balances")
-        var tl = 0.0; val other = mutableListOf<String>()
-        if (bal != null) for (i in 0 until bal.length()) {
-            val b = bal.getJSONObject(i); val t = b.optString("total").toDoubleOrNull() ?: 0.0
-            if (b.optString("asset") == "TRY") tl = t else if (t > 0) other += b.optString("asset")
-        }
-        live.balances = if (bal == null) emptyList() else (0 until bal.length()).map { bal.getJSONObject(it) }
-            .map { it.optString("asset") to (it.optString("total").toDoubleOrNull() ?: 0.0) }.filter { it.second > 0 }
-        live.budget = runCatching { JSONObject(getUrl("$LIVE_API/trader/config")).optString("budget_try") }.getOrDefault("")
-        live.tryBalance = tl; live.coins = other.joinToString(", ")
-        live.error = ""; live.loaded = true
-    } catch (e: Exception) {
-        live.error = "Canlı bot sunucusuna ulaşılamadı"
-    }
-}
-
 // Palette taken from the approved F-TRADE logo and portfolio mockup.
 private val Bg = Color(0xFF02060D)
 private val BgTop = Color(0xFF061428)
@@ -217,9 +90,9 @@ private data class StrategyView(val name: String, val label: String, val weight:
 
 private class UiState {
     var online by mutableStateOf(false)
-    /** Learning engine / agents reachable (local server or the live bot on Render). */
+    /** Learning engine / agents reachable through the phone’s local server only. */
     var brainOnline by mutableStateOf(false)
-    var status by mutableStateOf("Sunucuya bağlanılıyor…")
+    var status by mutableStateOf("Yerel motor kontrol ediliyor…")
     var autoEnabled by mutableStateOf(false)
     var cash by mutableDoubleStateOf(START_BALANCE)
     var equity by mutableDoubleStateOf(START_BALANCE)
@@ -256,7 +129,7 @@ private class UiState {
     var actionError by mutableStateOf("")
     var busy by mutableStateOf(false)
     var serverOutdated by mutableStateOf(false)
-    var pricesLive by mutableStateOf(true)
+    var pricesLive by mutableStateOf(false)
     var marketError by mutableStateOf("")
 
     val positionsValue get() = positions.sumOf { it.value }
@@ -271,11 +144,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** Learning engine + agents: the phone's own server if it runs, else the live bot on Render. */
-private fun brainApi(ui: UiState) = if (ui.online) API else LIVE_API
-
-private suspend fun api(path: String, method: String = "GET", base: String = API): JSONObject = withContext(Dispatchers.IO) {
-    val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
+private suspend fun api(path: String, method: String = "GET"): JSONObject = withContext(Dispatchers.IO) {
+    require(path.startsWith("/") && !path.startsWith("//")) { "Geçersiz yerel API yolu" }
+    val connection = (URL(API + path).openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects = false
         requestMethod = method
         connectTimeout = 15000
         readTimeout = if (method == "POST") 180000 else 60000
@@ -414,8 +286,11 @@ private suspend fun refresh(ui: UiState) {
         ui.equity = ui.cash + ui.positionsValue
     }
 
-    val brain = brainApi(ui)
-    val agentsJson = runCatching { api("/agents/status", base = brain) }.getOrNull()
+    if (paper == null) {
+        ui.autoEnabled = false
+        ui.pricesLive = false
+    }
+    val agentsJson = if (ui.online) runCatching { api("/agents/status") }.getOrNull() else null
     ui.brainOnline = agentsJson != null
     agentsJson?.let { agents ->
         ui.ceo = agents.optJSONObject("ceo")?.let { AgentView(it.optString("name"), it.optString("state"), it.optString("detail")) }
@@ -442,7 +317,9 @@ private suspend fun refresh(ui: UiState) {
         }?.toList() ?: emptyList()
     }
 
-    runCatching { api("/learning/status", base = brain) }.getOrNull()?.let { learning ->
+    val learningJson = if (ui.online) runCatching { api("/learning/status") }.getOrNull() else null
+    if (learningJson == null) ui.optimizing = false
+    learningJson?.let { learning ->
         ui.generation = learning.optInt("generation")
         ui.optimizing = learning.optBoolean("optimizing")
         learning.optJSONObject("params")?.let {
@@ -574,10 +451,7 @@ private fun FTradeScreen() {
 
     val update = remember { UpdateState() }
     val installedVersion = remember { Updater.installedVersion(context) }
-    val live = remember { LiveState() }
-    val livePrefs = remember { context.getSharedPreferences("ftrade_live", android.content.Context.MODE_PRIVATE) }
     var updateDialog by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { while (true) { refreshLive(live, livePrefs); delay(30000) } }
 
     LaunchedEffect(Unit) {
         while (true) { refresh(ui); delay(15000) }
@@ -625,10 +499,11 @@ private fun FTradeScreen() {
         }
     }
 
-    fun action(path: String, base: String = API, after: () -> Unit = {}) {
+    fun action(path: String, after: () -> Unit = {}) {
+        if (!ui.online) { ui.actionError = "Yerel motor çevrimdışı; işlem kapalı."; return }
         ui.busy = true; ui.actionError = ""
         scope.launch {
-            try { api(path, "POST", base); after(); refresh(ui) }
+            try { api(path, "POST"); after(); refresh(ui) }
             catch (e: Exception) { ui.actionError = e.message ?: "İşlem başarısız" }
             ui.busy = false
         }
@@ -662,11 +537,11 @@ private fun FTradeScreen() {
                 .padding(horizontal = 12.dp).padding(top = 8.dp, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Header(ui.online || (live.loaded && live.error.isEmpty())) { updateDialog = true; scope.launch { checkForUpdate(update, installedVersion); if (update.available && !update.downloading) startUpdate() } }
+            Header(ui.online) { updateDialog = true; scope.launch { checkForUpdate(update, installedVersion); if (update.available && !update.downloading) startUpdate() } }
             if (tab == 0) {
                 // Compact notices so the portfolio page keeps its fixed layout.
                 if (update.available) NoticePill("Yeni sürüm v${update.release?.version} · İNDİR VE KUR", Neon) { tab = 3; startUpdate() }
-                LivePage(live, Modifier.weight(1f))
+                OfflinePortfolioPage(ui, Modifier.weight(1f), { tab = 2 }, { tab = 3 })
             } else {
                 LazyColumn(
                     Modifier.weight(1f).fillMaxWidth(),
@@ -680,7 +555,7 @@ private fun FTradeScreen() {
                         }
                     }
                     when (tab) {
-                        1 -> analysisTab(ui, live) { action("/learning/optimize", brainApi(ui)) }
+                        1 -> analysisTab(ui) { action("/learning/optimize") }
                         2 -> marketTab(ui) { path -> action(path) }
                         else -> summaryTab(ui, onStart, onStop) { confirmReset = true }
                     }
@@ -714,7 +589,7 @@ private fun Header(online: Boolean, onLogo: () -> Unit = {}) {
             Text("F-TRADE", fontSize = 30.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic,
                 letterSpacing = 0.5.sp, maxLines = 1,
                 style = TextStyle(brush = Brush.linearGradient(listOf(Color(0xFF2E9BFF), Color(0xFFE8EEF5), Color(0xFFB8C4D2), Color(0xFFF4F7FA)))))
-            Text("DIGITAL ASSET / LIVE TERMINAL", color = White.copy(alpha = 0.85f), fontSize = 9.sp, letterSpacing = 0.3.sp,
+            Text("DIGITAL ASSET / LOCAL TERMINAL", color = White.copy(alpha = 0.85f), fontSize = 9.sp, letterSpacing = 0.3.sp,
                 maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
         }
         val tint = if (online) Up else Warn
@@ -818,7 +693,7 @@ private fun ServerBanner(ui: UiState) {
         Text(if (ui.online) "SUNUCU GÜNCELLENMELİ" else "MOTOR ÇEVRİMDIŞI", color = Warn, fontSize = 12.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.height(4.dp))
         Text(ui.status, color = White, fontSize = 11.sp, lineHeight = 15.sp)
-        if (!ui.online) Text("Piyasa ve anlık fiyatlar Binance'ten doğrudan gösterilir; otomatik işlem için sunucu gerekir.",
+        if (!ui.online) Text("İnternet varsa piyasa verisi gösterilir; sanal motor için yerel Termux sunucusu gerekir. Gerçek işlemler kapalı.",
             color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
     }
 }
@@ -1124,9 +999,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.summaryTab(ui: UiStat
     item { SectionTitle("ÖZET  ·  KOMUTA MERKEZİ", R.drawable.ic_nav_home) }
     item {
         GlowCard {
-            Text("TOPLAM PORTFÖY DEĞERİ", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Text("${fmt2(ui.equity)} USDT", color = White, fontSize = 30.sp, fontWeight = FontWeight.Black)
-            Text("${signed(ui.totalPnl)} USDT  (${signed(ui.totalPnl / START_BALANCE * 100)}%)  ·  başlangıç 1,000 USDT",
+            Text("SANAL PORTFÖY DEĞERİ", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(if (ui.online) "${fmt2(ui.equity)} USDT" else "—", color = White, fontSize = 30.sp, fontWeight = FontWeight.Black)
+            Text(if (ui.online) "${signed(ui.totalPnl)} USDT  (${signed(ui.totalPnl / START_BALANCE * 100)}%)  ·  başlangıç 1,000 USDT" else "Yerel motor bağlı değil; güncel sanal bakiye bilinmiyor.",
                 color = pnlColor(ui.totalPnl), fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Sparkline(ui.equityCurve, Modifier.fillMaxWidth().height(70.dp))
@@ -1136,7 +1011,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.summaryTab(ui: UiStat
         GlowCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("OTONOM MOTOR", color = White, fontSize = 14.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
-                Text(if (ui.autoEnabled) "● ÇALIŞIYOR" else "● DURDU", color = if (ui.autoEnabled) Up else Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(if (!ui.online) "● ÇEVRİMDIŞI" else if (ui.autoEnabled) "● ÇALIŞIYOR" else "● DURDU", color = if (ui.online && ui.autoEnabled) Up else Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(4.dp))
             Text("Her 60 sn'de 100 pariteyi 15 dk mumlarla tarar, 8 bot oylar, en az 2 bot onaylamadan alım yapılmaz; 6 saatte bir kendini yeniden optimize eder.",
@@ -1352,8 +1227,8 @@ private fun MiniStat(title: String, value: String, modifier: Modifier = Modifier
 }
 
 // ------------------------------------------------------------------ ANALİZ
-private fun androidx.compose.foundation.lazy.LazyListScope.analysisTab(ui: UiState, live: LiveState, onOptimize: () -> Unit) {
-    item { LiveRiskCard(live) }
+private fun androidx.compose.foundation.lazy.LazyListScope.analysisTab(ui: UiState, onOptimize: () -> Unit) {
+    item { LiveDisabledCard() }
     item { SectionTitle("ÖĞRENME MOTORU  ·  NESİL ${ui.generation}", R.drawable.ic_brain) }
     item {
         GlowCard {
@@ -1378,7 +1253,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.analysisTab(ui: UiSta
             Text("Son optimizasyon", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
             Text(ui.optimizerNote, color = White, fontSize = 10.sp, lineHeight = 14.sp)
             Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = onOptimize, enabled = ui.brainOnline && !ui.busy && !ui.optimizing,
+            OutlinedButton(onClick = onOptimize, enabled = ui.online && ui.brainOnline && !ui.busy && !ui.optimizing,
                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                 Text(if (ui.optimizing) "OPTİMİZE EDİLİYOR…" else "ŞİMDİ KENDİNİ OPTİMİZE ET", color = NeonSoft, fontWeight = FontWeight.Black, fontSize = 12.sp)
             }
@@ -1527,219 +1402,46 @@ private fun UpdateDialog(update: UpdateState, installed: String, onDownload: () 
     }
 }
 
-private fun liveEvent(e: String) = when (e) {
-    "error" -> "Uyarı"; "buy" -> "Alım emri"; "bought" -> "Alındı"; "buy_unconfirmed" -> "Alım doğrulanamadı"
-    "oco_placed" -> "Kâr al / zarar kes kuruldu"; "position_closed" -> "Satıldı"; "stop_already_hit_sell" -> "Stop satışı"
-    "account_cannot_trade" -> "Hesap işleme kapalı"; else -> e
-}
-
-/** Plain-Turkish one-liner for a raw bot log detail (no URLs on screen). */
-private fun liveDetail(event: String, d: String): String {
-    if (event == "error" && d.contains("mum verisi")) {
-        val m = Regex("""ban until (\d{10})""").find(d) ?: Regex("""(\d{2}:\d{2}) UTC'ye kadar""").find(d)
-        val until = m?.groupValues?.get(1)?.let { v ->
-            if (v.length == 10) SimpleDateFormat("HH:mm", Locale("tr", "TR")).apply { timeZone = java.util.TimeZone.getTimeZone("Europe/Istanbul") }.format(Date(v.toLong() * 1000))
-            else runCatching { "%02d:%s".format((v.substring(0, 2).toInt() + 3) % 24, v.substring(3, 5)) }.getOrNull()
-        }
-        return "Binance fiyat verisini geçici kesti" + (until?.let { " · $it'e kadar" } ?: "") + ". Bot bekledi, para güvende."
-    }
-    return d.take(90)
-}
-
-private fun liveReason(r: String) = when {
-    r.contains("risk_off") -> "Piyasa düşüşte (BTC zayıf) · alım yapılmıyor"
-    r.contains("mum taraması") -> "Sinyal bekleniyor · her 15 dakikada tarama"
-    r.contains("BUY sinyali yok") -> "Uygun alım fırsatı yok · bekleniyor"
-    r.isBlank() -> "—"
-    else -> r
-}
-
-private val TrMoney = NumberFormat.getNumberInstance(Locale("tr", "TR")).apply { minimumFractionDigits = 2; maximumFractionDigits = 2 }
-
 @Composable
-private fun StatChip(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
-    Column(modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFF0A1A30)).border(1.dp, Line, RoundedCornerShape(14.dp))
-        .padding(horizontal = 10.dp, vertical = 9.dp)) {
-        Text(label, color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        Spacer(Modifier.height(3.dp))
-        Text(value, color = color, fontSize = 15.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun LiveRiskCard(live: LiveState) {
+private fun LiveDisabledCard() {
     GlowCard(Modifier.fillMaxWidth(), padding = 14.dp) {
-        Text("RİSK KURALLARI", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Black, letterSpacing = 0.8.sp)
-        Spacer(Modifier.height(8.dp))
-        listOf("Bütçe" to "${live.budget.ifEmpty { "100" }} ₺", "Coin başına en fazla" to "18 ₺", "Yedek" to "10 ₺",
-            "Günlük zarar sınırı" to "3 ₺", "Aynı anda" to "5 coin").forEach { (k, v) ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                Text(k, color = White.copy(alpha = 0.8f), fontSize = 12.sp, modifier = Modifier.weight(1f))
-                Text(v, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        if (live.position.contains(" ")) {
-            Spacer(Modifier.height(6.dp))
-            Text("Açık coinler: " + live.position.replace(" ", "  ·  "), color = Up, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-private val TradeTime = SimpleDateFormat("dd.MM HH:mm", Locale("tr", "TR")).apply { timeZone = TrZone }
-
-/** Real trades: coin, quantity, buy price → sell price and the P/L of that trade. */
-@Composable
-private fun LiveTradesCard(live: LiveState) {
-    GlowCard(Modifier.fillMaxWidth(), padding = 14.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("İŞLEMLER", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Black, letterSpacing = 0.8.sp, modifier = Modifier.weight(1f))
-            if (!live.realized.isNaN()) Text("Gerçekleşen: " + (if (live.realized > 0) "+" else "") + TrMoney.format(live.realized) + " ₺",
-                color = pnlColor(live.realized), fontSize = 11.sp, fontWeight = FontWeight.Black)
-        }
+        Text("CANLI HESAP DEVRE DIŞI", color = Warn, fontSize = 14.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.height(6.dp))
-        if (live.trades.isEmpty()) Text("Henüz işlem yok", color = Muted, fontSize = 11.sp)
-        live.trades.forEachIndexed { i, t ->
-            if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.5f)))
-            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                CoinBadge(t.symbol, 26.dp)
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(t.symbol, color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Text(if (t.open) "  · açık" else "  · satıldı", color = if (t.open) NeonSoft else Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.weight(1f))
-                        Text(if (t.ts > 0) TradeTime.format(Date((t.ts * 1000).toLong())) else "", color = Muted, fontSize = 10.sp)
-                    }
-                    Text(qty(t.qty) + " adet  ·  Alış " + price(t.buy) + " ₺ (" + TrMoney.format(t.qty * t.buy) + " ₺)",
-                        color = White.copy(alpha = 0.8f), fontSize = 10.sp, maxLines = 1)
-                    Text((if (t.open) "Şu an " else "Satış ") + (t.sell?.let { price(it) + " ₺ (" + TrMoney.format(t.qty * it) + " ₺)" } ?: "—"),
-                        color = White.copy(alpha = 0.8f), fontSize = 10.sp, maxLines = 1)
-                }
-                Spacer(Modifier.width(8.dp))
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(t.pnl?.let { (if (it > 0) "+" else "") + TrMoney.format(it) + " ₺" } ?: "—",
-                        color = t.pnl?.let { pnlColor(it) } ?: White, fontSize = 13.sp, fontWeight = FontWeight.Black)
-                    t.pct?.let { Text((if (it > 0) "+" else "") + "%" + TrMoney.format(it), color = pnlColor(it), fontSize = 10.sp, fontWeight = FontWeight.Bold) }
-                }
-            }
-        }
+        Text("Uzak canlı hesap bağlantısı kaldırıldı. Bu sürümde gerçek para ile otomatik işlem yapılmaz.",
+            color = White, fontSize = 12.sp, lineHeight = 17.sp)
+        Spacer(Modifier.height(4.dp))
+        Text("Binance TR bakiyeniz, açık emirleriniz ve güncel işlem geçmişiniz burada doğrulanamaz.",
+            color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
     }
 }
 
-/** Home page: the real Binance TR account only (the paper engine lives under PİYASA). */
 @Composable
-private fun LivePage(live: LiveState, modifier: Modifier = Modifier) {
-    val ok = live.loaded && live.running && live.live
-    val tint = if (ok) Up else Warn
-    LazyColumn(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
+private fun OfflinePortfolioPage(ui: UiState, modifier: Modifier = Modifier,
+                                 onMarket: () -> Unit, onSummary: () -> Unit) {
+    LazyColumn(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 12.dp)) {
+        item { LiveDisabledCard() }
         item {
-            Column(
-                Modifier.fillMaxWidth().shadow(14.dp, RoundedCornerShape(22.dp), ambientColor = tint, spotColor = tint)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF0E3A66), Color(0xFF07182E), Color(0xFF041F1A))))
-                    .border(1.dp, Brush.linearGradient(listOf(Neon.copy(alpha = 0.9f), Line, tint.copy(alpha = 0.7f))), RoundedCornerShape(22.dp))
-                    .padding(18.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("BINANCE TR  ·  GERÇEK HESAP", color = White.copy(alpha = 0.8f), fontSize = 10.sp,
-                        fontWeight = FontWeight.Black, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
-                    Row(Modifier.clip(RoundedCornerShape(50)).background(tint.copy(alpha = 0.16f))
-                        .border(1.dp, tint.copy(alpha = 0.7f), RoundedCornerShape(50)).padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(tint))
-                        Spacer(Modifier.width(5.dp))
-                        Text(when { !live.loaded -> if (live.error.isNotEmpty()) "BAĞLANTI YOK" else "BAĞLANIYOR"; ok -> "BOT AKTİF"; else -> "BOT DURDU" },
-                            color = tint, fontSize = 10.sp, fontWeight = FontWeight.Black)
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Text("Toplam bakiye", color = Muted, fontSize = 11.sp)
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(if (live.loaded) TrMoney.format(if (live.equity.isNaN()) live.tryBalance else live.equity) else "—", color = White, fontSize = 40.sp,
-                        fontWeight = FontWeight.Black, lineHeight = 44.sp)
-                    Spacer(Modifier.width(6.dp))
-                    Text("₺", color = NeonSoft, fontSize = 24.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(bottom = 5.dp))
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.25f))
-                    .padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(painterResource(R.drawable.ic_nav_pulse), null, tint = tint, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (live.loaded) liveReason(live.status) else live.error.ifEmpty { "Sunucuya bağlanılıyor…" },
-                        color = White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
-                }
+            GlowCard(Modifier.fillMaxWidth(), padding = 18.dp) {
+                Text("GERÇEK HESAP BAKİYESİ", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text("—", color = White, fontSize = 40.sp, fontWeight = FontWeight.Black)
+                Text("Güncel bakiye bilinmiyor", color = Muted, fontSize = 12.sp)
             }
         }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("GÜNLÜK", "HAFTALIK", "AYLIK").forEachIndexed { i, label ->
-                    val p = live.pnl.getOrNull(i)
-                    Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(Color(0xFF0A1A30))
-                        .border(1.dp, if (p == null) Line else pnlColor(p.first).copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 10.dp, vertical = 9.dp)) {
-                        Text("$label K/Z", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        Spacer(Modifier.height(3.dp))
-                        Text(if (p == null) "—" else (if (p.first > 0) "+" else "") + "%" + TrMoney.format(p.first),
-                            color = if (p == null) White else pnlColor(p.first), fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1)
-                        if (p != null) Text((if (p.second > 0) "+" else "") + TrMoney.format(p.second) + " ₺",
-                            color = Muted, fontSize = 10.sp, maxLines = 1)
-                    }
-                }
-            }
-        }
-        if (live.holdings.isNotEmpty()) item {
-            // No title or total (owner 2026-12-05): compact rows so five fit on the first screen; the page scrolls for more.
-            GlowCard(Modifier.fillMaxWidth(), padding = 12.dp) {
-                live.holdings.forEachIndexed { i, h ->
-                    if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.5f)))
-                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CoinBadge(h.asset, 26.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(if (h.asset == "TRY") "Türk lirası" else h.asset, color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                if (h.locked && h.asset != "TRY") Text("  · emirde", color = Up, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Text(if (h.asset == "TRY") "Nakit" else qty(h.qty) + " adet" + (h.price?.let { "  ·  " + price(it) + " ₺" } ?: ""),
-                                color = Muted, fontSize = 10.sp, maxLines = 1)
-                        }
-                        Text(h.value?.let { (if (it < 0.01) "<0,01" else TrMoney.format(it)) + " ₺" } ?: "—",
-                            color = White, fontSize = 13.sp, fontWeight = FontWeight.Black)
-                    }
-                }
-            }
-        }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatChip("POZİSYON", if (live.position.isEmpty()) "Yok" else live.position.split(" ").let { if (it.size == 1) it[0] else "${it.size} / 5" },
-                    if (live.position.isEmpty()) White else Up, Modifier.weight(1f))
-                StatChip("BUGÜN İŞLEM", "${live.tradesToday} / 10", White, Modifier.weight(1f))
-                StatChip("SON TARAMA", live.lastTick.removeSuffix(" UTC").let { t ->
-                    runCatching { val (h, m) = t.split(":").map { it.toInt() }; "%02d:%02d".format((h + 3) % 24, m) }.getOrDefault("—") },
-                    NeonSoft, Modifier.weight(1f))
-            }
-        }
-        item { LiveTradesCard(live) }
         item {
             GlowCard(Modifier.fillMaxWidth(), padding = 14.dp) {
-                Text("SON OLAYLAR", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Black, letterSpacing = 0.8.sp)
+                Text("YEREL SANAL MOTOR", color = if (ui.online) Up else Warn, fontSize = 13.sp, fontWeight = FontWeight.Black)
                 Spacer(Modifier.height(6.dp))
-                if (live.log.isEmpty()) Text("Henüz olay yok", color = Muted, fontSize = 11.sp)
-                live.log.forEach { line ->
-                    val parts = line.split("|", limit = 3)
-                    val (time, ev, det) = if (parts.size == 3) Triple(parts[0], parts[1], parts[2]) else Triple("", "", line)
-                    val c = when (ev) { "error" -> Warn; "bought", "buy" -> Up; "position_closed" -> NeonSoft; else -> White }
-                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-                        Box(Modifier.padding(top = 4.dp).size(8.dp).clip(CircleShape).background(c))
-                        Spacer(Modifier.width(9.dp))
-                        Column(Modifier.weight(1f)) {
-                            Row {
-                                Text(liveEvent(ev), color = c, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                Text(time, color = Muted, fontSize = 11.sp)
-                            }
-                            Text(liveDetail(ev, det), color = White.copy(alpha = 0.75f), fontSize = 11.sp, lineHeight = 14.sp)
-                        }
-                    }
+                Text(if (ui.online) "Termux bağlantısı hazır. Yalnız sanal işlemler yapılabilir."
+                    else "Yerel motor çevrimdışı. Uygulama yine açılır; sunucu gerektiren işlemler kapalı.",
+                    color = White, fontSize = 12.sp, lineHeight = 17.sp)
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = onMarket, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                    Text("PİYASA")
+                }
+                OutlinedButton(onClick = onSummary, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                    Text("SANAL MOTOR VE ÖZET")
                 }
             }
         }

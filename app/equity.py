@@ -4,7 +4,7 @@ The bot stores its total value (TRY + coins at the last price) at most every 15 
 P&L % of a period = (now - first value inside the period) / that value. Periods follow
 Turkey time (UTC+3): day from 00:00, week from Monday, month from the 1st. If the history
 starts inside a period (fresh server disk), the earliest value is the base (`partial`).
-Render's disk is ephemeral, so the app keeps its own copy of the history as well.
+The history is stored locally; the app no longer fetches it from a hosted account service.
 """
 from __future__ import annotations
 

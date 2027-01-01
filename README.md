@@ -2,6 +2,9 @@
 
 AI-assisted cryptocurrency paper-trading platform. This repository is independent of APEX.
 
+## Local-only mode
+The Android app only uses the local Termux API at loopback for server features. The former remote account screen is explicitly disabled and has no background polling or cloud fallback. Public market data can still work over the internet; unavailable data is shown as unknown. Phone-local preferences from prior releases are not deleted. The backend no longer starts the real-money trader and ignores obsolete live-execution flags. Existing exchange balances and orders are not modified.
+
 ## Safety-first first release
 - Public Binance market data only.
 - Paper orders only; no exchange account connection and no live order endpoints.
@@ -136,11 +139,11 @@ The previous Binance Global read-only prototype is superseded for this account b
 - Base URL: `https://www.binance.tr`; signed account route: `GET /open/v1/account/spot`.
 - Public symbol metadata: `GET /open/v1/common/symbols`; the backend reads each TRY market's current `NOTIONAL.minNotional` before considering an order.
 - Signed order route is implemented internally as a guarded market BUY using `quoteOrderQty`. It refuses orders above the configured budget (hard ceiling 100 TRY), non-TRY quote assets, unsupported/non-Spot markets, insufficient free TRY, or account trade-disabled state.
-- Configure `BINANCE_TR_API_KEY` and `BINANCE_TR_API_SECRET` only in Render's environment. Never paste them into chat, the Android app, or Git. The key must have read and Spot trade permissions only; withdrawals and transfers must remain disabled.
-- `BINANCE_TR_BUDGET_TRY=100`; `BINANCE_TR_LIVE_TRADING=false` by default.
+- Optional read-only account/history queries can use credentials in the local backend environment only. Never paste credentials into chat, the Android app, or Git. Trading, withdrawals and transfers must remain disabled.
+- The legacy budget guard is retained for compatibility. Real-money execution is disabled; old environment enable flags have no effect.
 - Endpoints: `/binance-tr/status`, `/binance-tr/account`, `/binance-tr/try-symbols`, `/trader/config`, `/trader/preflight`.
-- Live automation remains OFF until the 100 TRY amount is checked against actual account funds, current pair filters, fees, and a tested loss-control loop. A tiny budget must never cause the bot to bypass exchange minimums or risk limits.
+- Live automation remains OFF in this branch, including when legacy environment flags are present.
 
 
 ### 100 TRY budget and minimum-order safety
-Binance TR's published TRY market trading rules currently show a 10 TRY minimum order size. A 100 TRY budget is above the typical 10 TRY minimum, but the adapter must still reserve fees and exit liquidity. The adapter therefore refuses a market buy at the bare minimum rather than spending the entire wallet. Live order submission remains disabled until current pair filters, fees, and a tested loss-control loop are verified. Re-check the live trading rules before any future activation.
+Binance TR's published TRY market trading rules currently show a 10 TRY minimum order size. A 100 TRY budget is above the typical 10 TRY minimum, but the adapter must still reserve fees and exit liquidity. The adapter therefore refuses a market buy at the bare minimum rather than spending the entire wallet. Live order submission remains disabled in this branch.
