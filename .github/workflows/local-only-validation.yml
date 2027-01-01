@@ -28,8 +28,41 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Prepare Android virtual device
         run: |
-          sdkmanager "platform-tools" "emulator" "system-images;android-30;google_apis;x86_64"
-          echo no | avdmanager create avd --force --name ftrade-local-test --package 'system-images;android-30;google_apis;x86_64'
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          sdkmanager_path="$(command -v sdkmanager || find "$sdk_root/cmdline-tools" -type f -name sdkmanager -print 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$sdkmanager_path" ]; then
+            echo "Android command-line tools not available; installing official SDK tools."
+            python - <<'PY'
+          import hashlib, pathlib, urllib.request, xml.etree.ElementTree as ET, zipfile, os
+          base = "https://dl.google.com/android/repository/"
+          root = ET.fromstring(urllib.request.urlopen(base + "repository2-1.xml", timeout=60).read())
+          localname = lambda e: e.tag.rsplit("}", 1)[-1]
+          package = next(e for e in root.iter() if localname(e) == "remotePackage" and e.attrib.get("path") == "cmdline-tools;latest")
+          archive = next(e for e in package.iter() if localname(e) == "archive" and any(localname(c) == "host-os" and c.text == "linux" for c in e))
+          complete = next(e for e in archive if localname(e) == "complete")
+          filename = next(e.text for e in complete if localname(e) == "url")
+          checksum = next(e.text for e in complete if localname(e) == "checksum")
+          assert filename and "/" not in filename and filename.endswith(".zip")
+          payload = urllib.request.urlopen(base + filename, timeout=180).read()
+          digest = hashlib.sha256(payload).hexdigest() if len(checksum) == 64 else hashlib.sha1(payload).hexdigest()
+          assert digest == checksum, "official SDK checksum mismatch"
+          target = pathlib.Path(os.environ["RUNNER_TEMP"]) / "android-cli"
+          target.mkdir(exist_ok=True)
+          import io
+          with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+              archive.extractall(target)
+          for executable in (target / "cmdline-tools" / "bin").iterdir():
+              executable.chmod(0o755)
+          PY
+            sdkmanager_path="$RUNNER_TEMP/android-cli/cmdline-tools/bin/sdkmanager"
+          fi
+          tools_bin="$(dirname "$sdkmanager_path")"
+          export ANDROID_HOME="$sdk_root" ANDROID_SDK_ROOT="$sdk_root"
+          export PATH="$tools_bin:$sdk_root/platform-tools:$sdk_root/emulator:$PATH"
+          echo "$sdk_root/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk_root/emulator" >> "$GITHUB_PATH"
+          "$sdkmanager_path" --sdk_root="$sdk_root" "platform-tools" "emulator" "system-images;android-30;google_apis;x86_64"
+          echo no | "$tools_bin/avdmanager" create avd --force --name ftrade-local-test --package 'system-images;android-30;google_apis;x86_64'
           nohup emulator -avd ftrade-local-test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -no-metrics > "$RUNNER_TEMP/emulator.log" 2>&1 &
           timeout 300 adb wait-for-device
           timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
